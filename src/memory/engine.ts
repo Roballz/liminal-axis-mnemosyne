@@ -706,6 +706,7 @@ export async function checkAutoSummary(): Promise<void> {
 /**
  * 手动对单个楼层补摘(摘要页「未摘要楼层」列表逐楼点击)。
  * 与自动触发解耦:不看 autoSummaryEnabled,只要总开关开着就执行;摘完跑收尾(隐藏+注入)。
+ * L0 成功直接保存并检查自动总结；成功预览开关只作用于 L1 及以上总结。
  */
 export async function summarizeFloor(floor: number): Promise<void> {
   if (!engineActiveHere()) return;
@@ -715,9 +716,8 @@ export async function summarizeFloor(floor: number): Promise<void> {
   const chat = ctx.chat ?? [];
   if (importedHistoryCovers(floor)) return;
   if (!isAiFloor(chat[floor]) || leafValid(chat[floor])) return;
-  const preview = apiSettings.summarySuccessPreviewEnabled;
-  await runSummary(floor, { preview, reviewFailures: true, checkResummary: !preview });
-  if (!preview) await afterSummaryHideAndInject(chat);
+  await runSummary(floor, { reviewFailures: true });
+  await afterSummaryHideAndInject(chat);
 }
 
 /**
@@ -726,7 +726,7 @@ export async function summarizeFloor(floor: number): Promise<void> {
  * 重摘保留叶子 id,避免后续计划引用失效;包含该叶子的上层总结会在落叶时失效移除。
  * 此操作只重做当前叶子,不额外触发上层总结请求。
  */
-export async function regenerateFloor(floor: number): Promise<boolean | 'pending'> {
+export async function regenerateFloor(floor: number): Promise<boolean> {
   if (!engineActiveHere()) return false;
   if (busy) return false;
   const ctx = getContext();
@@ -736,10 +736,8 @@ export async function regenerateFloor(floor: number): Promise<boolean | 'pending
   const oldLeaf = getLeaf(chat[floor]);
   if (!oldLeaf) return false;
 
-  const preview = apiSettings.summarySuccessPreviewEnabled;
-  await runSummary(floor, { replaceLeaf: oldLeaf, checkResummary: false, preview, reviewFailures: true });
-  if (!preview) await afterSummaryHideAndInject(chat);
-  if (preview && !engineState.lastError && summaryResponses[0]?.attempts.at(-1)?.kind === 'ready') return 'pending';
+  await runSummary(floor, { replaceLeaf: oldLeaf, checkResummary: false, reviewFailures: true });
+  await afterSummaryHideAndInject(chat);
   return getLeaf(chat[floor]) !== oldLeaf && !engineState.lastError;
 }
 
@@ -1101,7 +1099,6 @@ export async function recoverSummaryResponse(record: SummaryResponse, text: stri
  * 注:早退(busy/非 AI 楼等)也会经历「置 p → 立即 finally 清回 null」,只是 p 几乎瞬间 resolve,不构成有效在飞。
  */
 interface RunSummaryOptions {
-  preview?: boolean;
   reviewFailures?: boolean;
   replaceLeaf?: LeafExtra;
   checkResummary?: boolean;
@@ -1327,7 +1324,7 @@ async function summarizeFloorWork(
   chat: STMessage[],
   aiFloor: number,
   sender: TaskSender,
-  options: Pick<RunSummaryOptions, 'replaceLeaf' | 'onRequestStart' | 'preview' | 'reviewFailures'> = {},
+  options: Pick<RunSummaryOptions, 'replaceLeaf' | 'onRequestStart' | 'reviewFailures'> = {},
 ): Promise<void> {
   const ctx = getContext();
   if (!ctx) throw new Error('无 ST 上下文');
@@ -1391,7 +1388,7 @@ async function summarizeFloorWork(
     refreshInjection();
     scheduleLeafFlush();
     scheduleVectorIndex(); // 新叶子 → 防抖同步进向量库(失败静默,不影响摘要)
-  }, responseGuard, options.preview, options.reviewFailures);
+  }, responseGuard, false, options.reviewFailures);
 }
 
 async function runSummaryInner(aiFloor: number, options: RunSummaryOptions = {}): Promise<void> {

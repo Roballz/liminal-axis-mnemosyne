@@ -80,8 +80,8 @@ it('已应用返回只读，API 无正文不显示复用按钮', async () => {
   expect(text(second.root)).toContain('未提供正文'); second.app.unmount();
 });
 
-it('全局弹窗可自动显示手动成功返回，关闭不提交，历史入口仍可重开', async () => {
-  await requestSummaryResponse({ scope: 'chat-a', title: '手动单楼 #1', retries: 0, preview: true,
+it('全局弹窗可自动显示手动总结成功返回，关闭不提交，历史入口仍可重开', async () => {
+  await requestSummaryResponse({ scope: 'chat-a', title: '手动 L1 总结', retries: 0, preview: true,
     send: async () => '{"summary":"待确认"}', messages: [], parse: JSON.parse, apply: vi.fn(), guard: () => {} });
   const root = make('root'), app = renderer.createApp(Panel, { dialogOnly: true });
   app.provide(ssrContextKey, {}); app.mount(root); await nextTick();
@@ -100,12 +100,12 @@ it('聊天界面收到自动高层时保留正在编辑的草稿，关闭当前�
   app.provide(ssrContextKey, {}); app.mount(root);
   const options = { scope: 'chat-a', retries: 0, preview: true, messages: [], parse: JSON.parse,
     send: async () => '{"summary":"原稿"}', apply: vi.fn(), guard: () => {} };
-  await requestSummaryResponse({ ...options, title: '手动摘要' });
+  await requestSummaryResponse({ ...options, title: '手动 L1 总结' });
   await nextTick();
   nodes(root).find(n => n.type === 'textarea')!.props.onInput({ target: { value: '{"summary":"编辑中"}' } });
   await requestSummaryResponse({ ...options, title: '自动 L1 总结' });
   await nextTick();
-  expect(text(root)).toContain('手动摘要');
+  expect(text(root)).toContain('手动 L1 总结');
   expect(nodes(root).find(n => n.type === 'textarea')!.props.value).toContain('编辑中');
   button(root, '关闭').props.onClick(); await nextTick();
   expect(text(root)).toContain('自动 L1 总结');

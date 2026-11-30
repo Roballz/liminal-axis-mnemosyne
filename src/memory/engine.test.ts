@@ -14,13 +14,9 @@ import { renderSourceHints, SOURCE_HINTS_HEADER } from './sourceHints';
 import { flushLeavesNow, loadMemory, memory } from './store';
 import { createEmptyMemory, type LeafExtra, type SummaryDelta } from './types';
 
-// Existing domain tests model a user accepting a valid manual preview.
-async function summarizeFloor(floor: number) {
-  await prepareSummaryFloor(floor);
-  const record = summaryResponses[0], attempt = record?.attempts.at(-1);
-  if (attempt?.kind === 'ready') await recoverSummaryResponse(record, attempt.raw!);
-}
+const summarizeFloor = prepareSummaryFloor;
 
+// Existing merge tests model a user accepting a valid manual summary preview.
 async function summarizeSelected(ids: string[]) {
   const result = await prepareSelected(ids);
   if (result.pending) {
@@ -950,15 +946,19 @@ describe('automatic contiguous compression', () => {
     expect(newL2).toMatchObject({ level: 2, childIds: [...previous, newL1.id] });
   });
 
-  it('自动 L0 直接写入；L1、L2、L3 各自等确认，后续层使用人工修订稿', async () => {
+  it.each(['automatic', 'manual'] as const)('%s L0 直接写入；L1、L2、L3 各自等确认，后续层使用人工修订稿', async mode => {
     Object.assign(settings.apiSettings, { summarySuccessPreviewEnabled: true, leafBatchThreshold: 2,
       resummaryThreshold: 2, higherResummaryThreshold: 2 });
     const chat = seedLeaves(range(0, 7));
     chat.push(message(), message(true));
     group('a', 1, [0, 1]); group('b', 1, [2, 3]); group('c', 1, [4, 5]);
     memory.summaries.push({ id: 'ab', level: 2, text: '早期总结', auto: true, createdAt: 0, childIds: ['a', 'b'] });
-    await maybeSummarizePrevAi(false);
+    if (mode === 'manual') await prepareSummaryFloor(7);
+    else await maybeSummarizePrevAi(false);
     expect(chat[7].extra?.bbs_leaf?.text).toBe(summary.summary);
+    expect(summaryResponses.find(record => record.title === '单楼摘要 #7')).toMatchObject({
+      applied: true, attempts: [{ kind: 'ok' }],
+    });
     expect(memory.summaries).toHaveLength(4);
     const evidence = vi.spyOn(bridge, 'captureSummaryEvidence');
     for (const level of [1, 2, 3]) {
@@ -1131,41 +1131,41 @@ describe('返回复用通过真实摘要写入路径', () => {
 });
 
 
-describe('手动成功先预览', () => {
-  it('返回 ready 后释放 busy/currentRun，取消关闭不写；改正确格式后确认才写入', async () => {
+describe.each([false, true])('手动 L0 直接保存（成功预览=%s）', previewEnabled => {
+  beforeEach(() => { settings.apiSettings.summarySuccessPreviewEnabled = previewEnabled; });
+
+  it('单楼成功直接写入、释放 busy/currentRun，不弹窗且只准备和请求一次', async () => {
     const chat = [message(true), message()]; useChat(chat);
+    const prepareTables = vi.spyOn(summaryTables, 'prepareSummaryTables');
     await prepareSummaryFloor(1);
     const record = summaryResponses[0];
-    expect(record.attempts.at(-1)?.kind).toBe('ready');
-    expect(record.applied).toBe(false);
-    expect(summaryResponseUi.selectedId).toBe(record.id);
-    expect(chat[1].extra?.bbs_leaf).toBeUndefined();
+    expect(record.attempts.at(-1)?.kind).toBe('ok');
+    expect(record.applied).toBe(true);
+    expect(summaryResponseUi.selectedId).toBe(0);
+    expect(chat[1].extra?.bbs_leaf?.text).toBe(summary.summary);
     expect(engineState.running).toBe(false);
     expect(currentSummaryPromise()).toBeNull();
-    summaryResponseUi.selectedId = 0; // close/cancel only dismisses the preview
-    expect(chat[1].extra?.bbs_leaf).toBeUndefined();
-    await expect(recoverSummaryResponse(record, '{"summary":"旧稿"}\n{"summary":null}')).rejects.toThrow('summary');
-    expect(chat[1].extra?.bbs_leaf).toBeUndefined();
-    await recoverSummaryResponse(record, '{"summary":"人工修正"}');
-    expect(chat[1].extra?.bbs_leaf?.text).toBe('人工修正');
+    expect(prepareTables).toHaveBeenCalledOnce();
     expect(client.requestViaMainApi).toHaveBeenCalledOnce();
   });
-  it('手动重摘返回 pending，取消保留原摘要；确认才替换原ID', async () => {
-    const old = leaf(), chat = [message(false, { extra: { bbs_leaf: old } })]; useChat(chat);
-    expect(await regenerateFloor(0)).toBe('pending');
-    const record = summaryResponses[0];
-    expect(chat[0].extra?.bbs_leaf).toBe(old);
-    summaryResponseUi.selectedId = 0;
-    expect(chat[0].extra?.bbs_leaf).toBe(old);
-    await recoverSummaryResponse(record, JSON.stringify(summary));
-    expect(chat[0].extra?.bbs_leaf).toMatchObject({ id: old.id, text: summary.summary });
-  });
-  it('成功预览期间来源变更，确认拒绝迟到写入', async () => {
-    const chat = [message(true), message()]; useChat(chat);
-    await prepareSummaryFloor(1);
-    const record = summaryResponses[0]; chat[1].swipe_id = 1;
-    await expect(recoverSummaryResponse(record, JSON.stringify(summary))).rejects.toThrow('已改变');
-    expect(chat[1].extra?.bbs_leaf).toBeUndefined();
+
+  it('重摘直接替换且保留原 ID，已有足够 L0 也不额外触发总结', async () => {
+    const old = leaf(), other = { ...leaf(), id: 'other-page' };
+    const chat = [message(false, { extra: { bbs_leaf: other } }), message(true), message(false, { extra: { bbs_leaf: old } })];
+    useChat(chat);
+    const saved = { leafBatchThreshold: settings.apiSettings.leafBatchThreshold, leafKeepRecent: settings.apiSettings.leafKeepRecent };
+    Object.assign(settings.apiSettings, { leafBatchThreshold: 2, leafKeepRecent: 0 });
+    try {
+      expect(await regenerateFloor(2)).toBe(true);
+      expect(chat[2].extra?.bbs_leaf).toMatchObject({ id: old.id, text: summary.summary });
+      expect(chat[2].extra?.bbs_leaf).not.toBe(old);
+      expect(summaryResponses[0]).toMatchObject({ applied: true, attempts: [{ kind: 'ok' }] });
+      expect(summaryResponseUi.selectedId).toBe(0);
+      expect(memory.summaries).toHaveLength(0);
+      expect(engineState.running).toBe(false);
+      expect(currentSummaryPromise()).toBeNull();
+      expect(client.requestViaMainApi).toHaveBeenCalledOnce();
+    } finally { Object.assign(settings.apiSettings, saved); }
   });
 });
 
@@ -1175,12 +1175,30 @@ it('手动合并先预览，取消无父节点；确认编辑结果才建父节�
   expect(await prepareSelected([first.id, second.id])).toEqual({ made: 0, pending: true });
   expect(memory.summaries).toHaveLength(0);
   expect(engineState.running).toBe(false);
-  const record = summaryResponses[0]; summaryResponseUi.selectedId = 0;
+  expect(currentSummaryPromise()).toBeNull();
+  const record = summaryResponses[0];
+  expect(record).toMatchObject({ applied: false, attempts: [{ kind: 'ready' }] });
+  expect(summaryResponseUi.selectedId).toBe(record.id);
+  summaryResponseUi.selectedId = 0;
+  expect(memory.summaries).toHaveLength(0);
+  await expect(recoverSummaryResponse(record, '{"summary":"旧稿"}\n{"summary":null}')).rejects.toThrow('summary');
   expect(memory.summaries).toHaveLength(0);
   await recoverSummaryResponse(record, '{"summary":"人工合并内容"}');
   expect(memory.summaries).toHaveLength(1);
   expect(memory.summaries[0].text).toBe('人工合并内容');
   expect(client.requestViaMainApi).toHaveBeenCalledOnce();
+});
+
+it('手动总结预览期间来源变更，确认拒绝迟到写入', async () => {
+  const first = leaf(), second = { ...leaf(), id: 'second-page' };
+  const chat = [message(false, { extra: { bbs_leaf: first } }), message(true), message(false, { extra: { bbs_leaf: second } })];
+  useChat(chat);
+  expect(await prepareSelected([first.id, second.id])).toEqual({ made: 0, pending: true });
+  const record = summaryResponses[0];
+  chat[2].swipe_id = 1;
+  await expect(recoverSummaryResponse(record, JSON.stringify(summary))).rejects.toThrow('已改变');
+  expect(memory.summaries).toHaveLength(0);
+  expect(record.applied).toBe(false);
 });
 
 it('自动及批量成功直接应用，不占用手动预览入口', async () => {
@@ -1205,10 +1223,11 @@ it('手动检测总结先准备一条预览，不在确认前连锁创建高层'
     expect(client.requestViaMainApi).toHaveBeenCalledOnce();
   } finally { Object.assign(settings.apiSettings, saved); }
 });
-it('带表格的待确认请求在后楼已有摘要时拒绝历史楼改当前表', async () => {
+it('带表格的失败返回在后楼已有摘要时拒绝历史楼改当前表', async () => {
   const chat = [message(true), message()]; useChat(chat);
   vi.spyOn(summaryTables, 'prepareSummaryTables').mockResolvedValue({ inputs: [], branch: 'test', system: '', user: '' });
   vi.spyOn(summaryTables, 'parseSummaryTableResult').mockReturnValue(null);
+  vi.mocked(client.requestViaMainApi).mockResolvedValue('broken');
   await prepareSummaryFloor(1);
   const record = summaryResponses[0];
   chat.push(message(true), message(false, { extra: { bbs_leaf: leaf() } }));
@@ -1219,14 +1238,6 @@ it('带表格的待确认请求在后楼已有摘要时拒绝历史楼改当前�
 
 describe('成功预览开关关闭', () => {
   beforeEach(() => { settings.apiSettings.summarySuccessPreviewEnabled = false; });
-  it('手动单楼成功直接保存，不弹预览；重摘恢复 boolean 成功', async () => {
-    const chat = [message(true), message()]; useChat(chat);
-    await prepareSummaryFloor(1);
-    expect(chat[1].extra?.bbs_leaf?.text).toBe(summary.summary);
-    expect(summaryResponseUi.selectedId).toBe(0);
-    expect(await regenerateFloor(1)).toBe(true);
-    expect(summaryResponseUi.selectedId).toBe(0);
-  });
   it('手动合并成功返回 made=1，手动检测也直接保存', async () => {
     const first = leaf(), second = { ...leaf(), id: 'second-page' };
     useChat([message(false, { extra: { bbs_leaf: first } }), message(true), message(false, { extra: { bbs_leaf: second } })]);
@@ -1255,19 +1266,21 @@ describe('成功预览开关关闭', () => {
     expect(chat[1].extra?.bbs_leaf?.text).toBe(summary.summary);
   });
   it('请求开始后切换开关不改变该请求模式，关闭开关不自动保存旧待确认草稿', async () => {
-    const chat = [message(true), message()]; useChat(chat);
+    const first = leaf(), second = { ...leaf(), id: 'second-page' };
+    useChat([message(false, { extra: { bbs_leaf: first } }), message(true), message(false, { extra: { bbs_leaf: second } })]);
     settings.apiSettings.summarySuccessPreviewEnabled = true;
     vi.mocked(client.requestViaMainApi).mockImplementation(async () => {
       settings.apiSettings.summarySuccessPreviewEnabled = false;
       return JSON.stringify(summary);
     });
-    await prepareSummaryFloor(1);
+    expect(await prepareSelected([first.id, second.id])).toEqual({ made: 0, pending: true });
     const record = summaryResponses[0];
     expect(record.attempts.at(-1)?.kind).toBe('ready');
-    expect(chat[1].extra?.bbs_leaf).toBeUndefined();
+    expect(memory.summaries).toHaveLength(0);
     expect(engineState.running).toBe(false);
     await recoverSummaryResponse(record, JSON.stringify(summary));
-    expect(chat[1].extra?.bbs_leaf?.text).toBe(summary.summary);
+    expect(memory.summaries).toHaveLength(1);
+    expect(memory.summaries[0].text).toBe(summary.summary);
   });
 });
 
