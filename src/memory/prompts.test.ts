@@ -611,6 +611,7 @@ describe('v1.4.15 scoped default prompt fusion', () => {
     expect(combined(currentCustom).split(RULE_SUMMARY_TIME_ANCHOR)).toHaveLength(2);
     for (const parts of [single, batch, custom]) {
       expect(parts.system).toContain(RULE_SUMMARY_TIME_ANCHOR);
+      expect(parts.system).toContain('<globalTime>…</globalTime> 或 <endTime>…</endTime>');
       expect(parts.system).toContain('某端无可靠时间就写空字符串 ""');
       expect(parts.system).toContain('不得拿来推进另一层主线时钟');
       expect(parts.system).toContain('沉浸式游戏/小说本身就是当前主线时,使用该游戏/小说的时钟');
@@ -622,5 +623,19 @@ describe('v1.4.15 scoped default prompt fusion', () => {
     expect(buildBatchThinking(2).checklist).toContain('无依据的端点写空字符串');
     apiSettings.prompts.summary = '';
     expect(buildSummaryPrompt(args).system).toContain('无需输出 time / timeStart / timeEnd 字段');
+  });
+
+  it('expands saved time macros with custom body tag evidence and the existing JSON keys', () => {
+    apiSettings.prompts.summary = '{{time_field}}\n{{time_rule}}\n{{content}}';
+    const content = '<globalTime>2086年04月23日·10:49·星期二·薄云晴·会馆</globalTime>\n正文\n<endTime>2086/04/23 10:55</endTime>';
+    const parts = buildSummaryPrompt({ ...args, content, hasTimeTags: false });
+    expect(parts.user).toContain(content);
+    expect(parts.user).toContain('系统未能从本楼正文自动读取完整的起止时间');
+    expect(parts.user).toContain('<globalTime>…</globalTime> 或 <endTime>…</endTime>');
+    expect(parts.user).toContain('"timeStart":');
+    expect(parts.user).toContain('"timeEnd":');
+    expect(parts.user).not.toContain('正文没有时间标签');
+    expect(parts.user).not.toMatch(/"(?:globalTime|endTime)":/);
+    expect(parts.system).not.toContain('【柏宝书时间锚点兼容协议】');
   });
 });
