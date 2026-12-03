@@ -3,6 +3,7 @@ import * as Vue from 'vue';
 import { createRenderer, defineComponent, h, nextTick, ssrContextKey } from 'vue';
 import { readFileSync } from 'node:fs';
 import { parse as parseSfc, compileScript, compileTemplate } from 'vue/compiler-sfc';
+import { extractJsonObject } from '@/memory/json';
 import { requestSummaryResponse, summaryResponses, summaryResponseUi } from '@/memory/summary-response';
 const mocks = vi.hoisted(() => ({ recover: vi.fn(), scope: 'chat-a' }));
 vi.mock('@/memory/engine', () => ({ recoverSummaryResponse: mocks.recover, engineState: { running: false } }));
@@ -93,6 +94,38 @@ it('全局弹窗可自动显示手动总结成功返回，关闭不提交，历�
   app.unmount();
   const history = mount(); button(history.root, '查看').props.onClick(); await nextTick();
   expect(nodes(history.root).some(n => n.type === 'form')).toBe(true); history.app.unmount();
+});
+
+it('总结重试取得正文后，空草稿可恢复原文或重新打开复用', async () => {
+  const raw = '<thinking>核对来源</thinking>\n{"summary":"待确认的总结"}';
+  const send = vi.fn().mockRejectedValueOnce(new Error('副 API 返回空内容')).mockResolvedValueOnce(raw);
+  await requestSummaryResponse({ scope: 'chat-a', title: '手动 L1 总结', retries: 1, preview: true,
+    messages: [], send, parse: (body) => {
+      const result = extractJsonObject(body);
+      if (!result) throw new Error(body.trim() ? '无法解析 JSON' : '总结失败:AI空回');
+      return result;
+    }, apply: vi.fn(), guard: () => {} });
+  const { root, app } = mount();
+  const field = () => nodes(root).find(n => n.type === 'textarea')!;
+  const status = () => nodes(root).find(n => n.props.role === 'status')!.text;
+  expect(field().props.value).toBe(raw);
+
+  field().props.onInput({ target: { value: '' } }); await nextTick();
+  expect(status()).toBe('待应用 JSON 为空');
+  expect(nodes(root).find(n => n.type === 'pre')!.text).toBe(raw);
+  expect(button(root, '确认应用').props.disabled).toBe(true);
+  button(root, '恢复 AI 原文').props.onClick(); await nextTick();
+  expect(field().props.value).toBe(raw);
+  expect(button(root, '确认应用').props.disabled).toBe(false);
+
+  field().props.onInput({ target: { value: '  ' } }); await nextTick();
+  button(root, '关闭').props.onClick(); await nextTick();
+  button(root, '第 2 次').props.onClick(); await nextTick();
+  expect(field().props.value).toBe(raw);
+  expect(status()).toContain('格式通过');
+  expect(send).toHaveBeenCalledTimes(2);
+  expect(mocks.recover).not.toHaveBeenCalled();
+  app.unmount();
 });
 
 it('聊天界面收到自动高层时保留正在编辑的草稿，关闭当前弹窗后接着审核', async () => {

@@ -33,20 +33,24 @@ function trapFocus(event: KeyboardEvent) {
     event.preventDefault(); targets[event.shiftKey ? targets.length - 1 : 0]?.focus();
   }
 }
+const originalDraft = computed(() => eventJsonText(selected.value?.attempt.raw ?? ''));
 const draft = computed({
-  get: () => selected.value?.attempt.draft ?? eventJsonText(selected.value?.attempt.raw ?? ''),
+  get: () => selected.value?.attempt.draft ?? originalDraft.value,
   set: text => { if (selected.value) selected.value.attempt.draft = text; },
 });
-const error = computed(() => selected.value ? summaryResponseError(selected.value.record, draft.value) : '');
+const draftEmpty = computed(() => !draft.value.trim());
+const error = computed(() => {
+  if (!selected.value || selected.value.attempt.raw === null) return '';
+  return draftEmpty.value ? '待应用 JSON 为空' : summaryResponseError(selected.value.record, draft.value);
+});
 watch(scope, () => { summaryResponseUi.selectedId = 0; saveError.value = ''; });
 function open(record: SummaryResponse, attempt: SummaryAttempt) {
   if (saving.value) return;
-  if (attempt.draft === undefined) attempt.draft = eventJsonText(attempt.raw ?? '');
   selected.value = { record, attempt }; saveError.value = '';
 }
 async function confirm() {
   const target = selected.value;
-  if (!target || saving.value || engineState.running || target.record.applied || error.value) return;
+  if (!target || target.attempt.raw === null || saving.value || engineState.running || target.record.applied || error.value) return;
   saving.value = true; saveError.value = '';
   try {
     await recoverSummaryResponse(target.record, draft.value);
@@ -82,6 +86,8 @@ const labels = { api: 'API 请求失败（未取得正文）', empty: '返回为
         <template v-else>
           <label>待应用 JSON<TableTextField v-model="draft" label="待应用摘要 JSON" :disabled="saving || selected.record.running || selected.record.applied" /></label>
           <p v-if="!selected.record.applied" role="status">{{ error || '格式通过；确认时还会校验来源和表格版本' }}</p>
+          <button v-if="!selected.record.applied && draftEmpty && originalDraft" type="button"
+            :disabled="saving || selected.record.running" @click="draft = originalDraft">恢复 AI 原文</button>
           <details><summary>AI 返回正文（原样 · {{ selected.attempt.raw.length }} 字符）</summary>
             <p>仅接口提供的输出正文，不含独立思考内容、请求密钥或网络响应头。</p>
             <pre>{{ selected.attempt.raw || '（返回正文为空）' }}</pre>

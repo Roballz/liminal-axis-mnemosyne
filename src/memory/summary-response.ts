@@ -23,6 +23,8 @@ let sequence = 0;
 const operations = new Map<number, { parse: (raw: string) => unknown; apply: (value: any) => Promise<void>; guard: () => void }>();
 const message = (e: unknown) => e instanceof Error ? e.message : String(e);
 export function openSummaryResponse(record: SummaryResponse, attempt = record.attempts.length - 1) {
+  const entry = record.attempts[attempt];
+  if (entry?.raw && entry.draft?.trim() === '') delete entry.draft;
   record.waitingToOpen = false;
   summaryResponseUi.selectedId = record.id;
   summaryResponseUi.attempt = attempt;
