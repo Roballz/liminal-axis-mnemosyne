@@ -7,7 +7,7 @@ import * as settings from '@/api/settings';
 import * as context from '@/st/context';
 import type { STContext, STMessage } from '@/st/context';
 import * as notices from '@/st/toast';
-import { recoverSummaryResponse, regenerateFloor, batchBackfill, checkResummary, currentAutoSummaryPromise, currentSummaryPromise, engineState, handleGenerationIntercept, maybeSummarizePrevAi, syncHiddenNow, openingPendingFloor, planBatches, summarizeFloor as prepareSummaryFloor, summarizeSelected as prepareSelected, resummarizeNow, draftFloorCorrection, draftHigherCorrection } from './engine';
+import { recoverSummaryResponse, regenerateFloor, batchBackfill, batchState, cancelBatchBackfill, checkResummary, currentAutoSummaryPromise, currentSummaryPromise, engineState, handleGenerationIntercept, maybeSummarizePrevAi, syncHiddenNow, openingPendingFloor, planBatches, summarizeFloor as prepareSummaryFloor, summarizeSelected as prepareSelected, resummarizeNow, draftFloorCorrection, draftHigherCorrection } from './engine';
 import { selectInjectionNodes } from './inject';
 import { buildBatchThinking, buildResummaryPrompt, buildSummaryThinking, RESUMMARY_THINKING_CHECKLIST, RESUMMARY_THINKING_PREFILL, RULE_SUMMARY_COMPOSITION, SUMMARY_OUTPUT_PROTOCOL } from './prompts';
 import { renderSourceHints, SOURCE_HINTS_HEADER } from './sourceHints';
@@ -1022,6 +1022,80 @@ describe('automatic contiguous compression', () => {
     expect(await checkResummary()).toBe('pending');
     expect(summaryResponses[0].id).not.toBe(draft.id);
     expect(client.requestViaMainApi).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe('批量补摘转逐楼', () => {
+  const { summaryMaxRetries, batchMaxFloors, leafBatchThreshold, leafKeepRecent } = settings.apiSettings;
+  beforeEach(() => Object.assign(settings.apiSettings, {
+    summaryMaxRetries: 1, batchMaxFloors: 3, leafBatchThreshold: 2, leafKeepRecent: 0,
+  }));
+  afterEach(() => Object.assign(settings.apiSettings, { summaryMaxRetries, batchMaxFloors, leafBatchThreshold, leafKeepRecent }));
+
+  it('某楼两次失败停在原楼，保留前批和本批进度，下次从缺口继续', async () => {
+    const chat = Array.from({ length: 7 }, () => message());
+    useChat(chat);
+    const requests: Array<[string, number]> = [];
+    const batchOfThree = JSON.stringify({ floors: [summary, summary, summary] });
+    const send = vi.mocked(client.requestViaMainApi).mockImplementation(async () => {
+      const title = summaryResponses[0].title;
+      requests.push([title, batchState.done]);
+      if (title === '批量摘要 #0、#1、#2') return batchOfThree;
+      if (title === '单楼摘要 #3' && summaryResponses[0].attempts.length === 2) return JSON.stringify(summary);
+      return 'broken';
+    });
+    expect(await batchBackfill()).toEqual({ done: 4, total: 7, cancelled: false });
+    expect(requests).toEqual([
+      ['批量摘要 #0、#1、#2', 0], ['批量摘要 #3、#4、#5', 3], ['批量摘要 #3、#4、#5', 3],
+      ['单楼摘要 #3', 3], ['单楼摘要 #3', 3], ['单楼摘要 #4', 4], ['单楼摘要 #4', 4],
+    ]);
+    expect(chat.map(m => !!m.extra?.bbs_leaf)).toEqual([true, true, true, true, false, false, false]);
+    expect(engineState.lastError).toMatch(/停在 #4.*摘要失败/);
+    expect(batchState).toMatchObject({ running: false, done: 4, total: 7 });
+
+    settings.apiSettings.leafBatchThreshold = 0;
+    send.mockClear().mockResolvedValue(batchOfThree);
+    expect(await batchBackfill()).toEqual({ done: 3, total: 3, cancelled: false });
+    expect(send).toHaveBeenCalledOnce();
+    expect(summaryResponses[0].title).toBe('批量摘要 #4、#5、#6');
+  });
+
+  it.each(['broken', JSON.stringify(summary)])('逐楼请求期间取消，当前主 API 返回后不再重试、跳楼或合并 (%s)', async raw => {
+    const chat = Array.from({ length: 3 }, () => message());
+    useChat(chat);
+    let finish!: (raw: string) => void;
+    const send = vi.mocked(client.requestViaMainApi)
+      .mockResolvedValueOnce('broken').mockResolvedValueOnce('broken')
+      .mockResolvedValueOnce(JSON.stringify(summary))
+      .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const run = batchBackfill();
+    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(4));
+    expect(batchState).toMatchObject({ running: true, done: 1, total: 3 });
+    cancelBatchBackfill();
+    expect(send.mock.calls[3][1]?.signal?.aborted).toBe(true);
+    finish(raw);
+    const done = raw === 'broken' ? 1 : 2;
+    expect(await run).toEqual({ done, total: 3, cancelled: true });
+    expect(batchState).toMatchObject({ running: false, cancelRequested: false, done });
+    expect(chat.filter(m => m.extra?.bbs_leaf)).toHaveLength(done);
+    expect(chat[2].extra?.bbs_leaf).toBeUndefined();
+    expect(engineState.lastError).toBe('');
+    expect(send).toHaveBeenCalledTimes(4);
+  });
+
+  it('取消整批请求时中止副 API，无重试、无逐楼回退', async () => {
+    useChat([message(), message()]);
+    vi.mocked(settings.getChannelForTask).mockReturnValue(settings.newChannel());
+    const send = vi.spyOn(client, 'requestCompletion').mockImplementation((_channel, _messages, options) =>
+      new Promise((_resolve, reject) => options!.signal!.addEventListener('abort', () => reject(options!.signal!.reason), { once: true })));
+    const run = batchBackfill();
+    await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+    cancelBatchBackfill();
+    expect(await run).toEqual({ done: 0, total: 2, cancelled: true });
+    expect(send).toHaveBeenCalledOnce();
+    expect(summaryResponses).toHaveLength(1);
+    expect(summaryResponses[0].attempts).toHaveLength(1);
+    expect(engineState.lastError).toBe('');
   });
 });
 

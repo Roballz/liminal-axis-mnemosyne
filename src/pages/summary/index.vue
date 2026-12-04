@@ -251,7 +251,7 @@ function summarizeOne(floor: number) {
 
 /* ============ 批量补摘 ============
  * 把所有未摘楼层按内容量分块、逐块串行补摘:省 token(固定上下文按块分摊)+ 减请求数。
- * 先弹确认(显示待摘楼数),执行中显示进度 + 可取消(块边界生效)。
+ * 先弹确认(显示待摘楼数),执行中显示已完成楼数并允许取消。
  * 运行状态读 engine 的 batchState 单例(非组件本地 ref):关掉柏宝书窗口再重开,
  * 进度条与取消按钮能恢复——因为任务在 engine 里继续跑,关窗不取消。 */
 const batchConfirmOpen = ref(false);
@@ -264,10 +264,7 @@ function runBatchBackfill() {
   batchConfirmOpen.value = false;
   if (engineState.running) return;
   // 不 await:任务在 engine 里跑,状态走 batchState 单例;UI 只读它,不依赖本函数停留
-  void batchBackfill({
-    // 由旧到新补;pendingFloors 是倒序展示用,这里传升序更稳(引擎内部也会再过滤排序)
-    floors: [...derivedMeta.pendingFloors].sort((a, b) => a - b),
-  });
+  void batchBackfill({ floors: derivedMeta.pendingFloors });
 }
 
 /* ============ 立即总结 ============
@@ -1167,7 +1164,7 @@ provide(SUMMARY_CTX, {
     </div>
 
     <!-- 未摘要楼层:只列楼层号,点一下单独补摘那一楼;楼层多时可「批量补摘」 -->
-    <div v-if="pendingFloors.length" class="bbs-pending">
+    <div v-if="pendingFloors.length || batchState.running" class="bbs-pending">
       <div class="bbs-pending-head">
         <span class="bbs-pending-label" :data-count="pendingFloors.length">
           <Icon name="summary" />未摘要楼层
@@ -1220,7 +1217,7 @@ provide(SUMMARY_CTX, {
       @confirm="runBatchBackfill"
     >
       共 {{ pendingFloors.length }} 个未摘楼层,将按内容量分批、逐批串行补摘(比逐楼省 token、更快)。
-      过程中可随时取消(会在当前这批完成后停下)。继续?
+      整批失败后会逐楼补摘，某楼重试仍失败就停在该楼。可随时取消，已完成的摘要会保留。
     </ConfirmDialog>
 
     <!-- 当前状态 -->

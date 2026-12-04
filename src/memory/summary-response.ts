@@ -55,12 +55,18 @@ export async function applySummaryResponse(record: SummaryResponse, text: string
     record.applied = true;
   } finally { record.running = false; }
 }
-export async function requestSummaryResponse<T>(options: {
-  scope: string; title: string; retries: number; preview?: boolean; reviewFailures?: boolean;
+export interface SummaryRequestOptions {
+  signal?: AbortSignal;
+  preview?: boolean;
+  reviewFailures?: boolean;
   onPreview?: (record: SummaryResponse) => void;
+}
+export async function requestSummaryResponse<T>(options: SummaryRequestOptions & {
+  scope: string; title: string; retries: number;
   send: (messages: ChatMsg[]) => Promise<string>; messages: ChatMsg[];
   parse: (raw: string) => T; apply: (value: T) => Promise<void>; guard: () => void;
 }): Promise<T> {
+  options.signal?.throwIfAborted();
   const record: SummaryResponse = reactive({ id: ++sequence, scope: options.scope, title: options.title,
     attempts: [], applied: false, running: true });
   summaryResponses.unshift(record);
@@ -84,6 +90,7 @@ export async function requestSummaryResponse<T>(options: {
         value = options.parse(attempt.raw);
       } catch (e) {
         attempt.error = message(e); lastError = e;
+        options.signal?.throwIfAborted();
         continue;
       }
       try {
