@@ -10,7 +10,7 @@ import { captureSummaryEvidence, assertSummaryEvidence, attachSummaryEvidence, b
 import type { ChatMsg } from '@/api/client';
 import { resolveTaskSender as resolveSender, type TaskSender } from '@/api/taskSender';
 import { apiSettings, engineActiveHere } from '@/api/settings';
-import type { STMessage, WorldInfoEntry } from '@/st/context';
+import type { STContext, STMessage, WorldInfoEntry } from '@/st/context';
 import { getContext, getCheckWorldInfo, getEjsTemplate, setMessageText } from '@/st/context';
 import { chatRenderBatch } from '@/st/render-batch';
 import { toast } from '@/st/toast';
@@ -1722,7 +1722,11 @@ function thresholdForLevel(level: number): number {
  * 故这里把真实时间随正文一并交给模型,让它「看着写」而非凭空造。
  * 时间括注:两端齐→「起 – 止」;只有一端→那一端;都无→不加括注(不硬造)。
  */
-function joinNodesForResummary(nodes: Array<{ text: string; timeStart?: string; timeEnd?: string }>): { content: string; hints: string } {
+function buildResummaryMessages(
+  ctx: Pick<STContext, 'name1' | 'name2'>,
+  nodes: Array<{ text: string; timeStart?: string; timeEnd?: string }>,
+  level: number,
+): ChatMsg[] {
   const sources = nodes.map((n, i) => {
     const start = llmOptionalScalar(n.timeStart);
     const end = llmOptionalScalar(n.timeEnd);
@@ -1732,10 +1736,19 @@ function joinNodesForResummary(nodes: Array<{ text: string; timeStart?: string; 
     return { source: `[${i + 1}]`, text: `${time}${n.text}` };
   });
   // 提醒只在预算计算后附加到材料,不能用重复原文抬高二次总结的目标字数。
-  return {
-    content: sources.map(({ source, text }) => `${source} ${text}`).join('\n\n'),
-    hints: renderSourceHints(sources),
-  };
+  const content = sources.map(({ source, text }) => `${source} ${text}`).join('\n\n');
+  const prompt = buildResummaryPrompt({ user: ctx.name1, char: ctx.name2, content, level });
+  const messages: ChatMsg[] = [];
+  if (apiSettings.resummaryJailbreak) {
+    messages.push({ role: 'system', content: apiSettings.prompts.jailbreak.trim() || JAILBREAK_PROMPT });
+  }
+  messages.push(
+    { role: 'system', content: prompt.system },
+    { role: 'user', content: prompt.user + renderSourceHints(sources) },
+    { role: 'system', content: prompt.checklist },
+    { role: 'assistant', content: RESUMMARY_THINKING_PREFILL },
+  );
+  return messages;
 }
 
 /** 自动总结保留完整 AI 顺序；未摘/失效楼仍占一个位置，不能被筛选后悄悄跨过。 */
@@ -1812,20 +1825,8 @@ export async function checkResummary(manual = false, confirm?: ConfirmMergeSourc
 
     const preview = apiSettings.summarySuccessPreviewEnabled;
     const responseGuard = summaryResponseGuard(chat, batch[batch.length - 1].floorHi, batch.map(n => n.id));
-    const { content, hints } = joinNodesForResummary(batch);
-    // 传输出层级：L1 采用档位字数，L2 及以上按输入长度计算。
-    const prompt = buildResummaryPrompt({ user: ctx.name1, char: ctx.name2, content, level: level + 1 });
-
     try {
-      const jb = apiSettings.prompts.jailbreak.trim() || JAILBREAK_PROMPT;
-      const messages: ChatMsg[] = [];
-      if (jb) messages.push({ role: 'system', content: jb });
-      messages.push(
-        { role: 'system', content: prompt.system },
-        { role: 'user', content: prompt.user + hints },
-        { role: 'system', content: prompt.checklist },
-        { role: 'assistant', content: RESUMMARY_THINKING_PREFILL },
-      );
+      const messages = buildResummaryMessages(ctx, batch, level + 1);
       const evidence = await mergeEvidence(batch, responseGuard, manual ? confirm : undefined);
       responseGuard();
       // 发请求 + 解析,失败按设置重试(请求报错或 JSON 无效/缺 summary 都算失败)
@@ -1992,22 +1993,12 @@ export async function summarizeSelected(nodeIds: string[], confirm?: ConfirmMerg
 
   const responseGuard = summaryResponseGuard(chat, Math.max(...picked.map(n => n.floorHi)), picked.map(n => n.id));
   const level = Math.max(...picked.map(n => n.level)) + 1;
-  const { content, hints } = joinNodesForResummary(picked);
-  const prompt = buildResummaryPrompt({ user: ctx.name1, char: ctx.name2, content, level });
 
   busy = true;
   engineState.running = true;
   engineState.lastError = '';
   try {
-    const jb = apiSettings.prompts.jailbreak.trim() || JAILBREAK_PROMPT;
-    const messages: ChatMsg[] = [];
-    if (jb) messages.push({ role: 'system', content: jb });
-    messages.push(
-      { role: 'system', content: prompt.system },
-      { role: 'user', content: prompt.user + hints },
-      { role: 'system', content: prompt.checklist },
-      { role: 'assistant', content: RESUMMARY_THINKING_PREFILL },
-    );
+    const messages = buildResummaryMessages(ctx, picked, level);
     const evidence = await mergeEvidence(picked, responseGuard, confirm);
     responseGuard();
     await trackedSummary(`手动合并 L${level} 总结`, sender, messages, raw => {
@@ -2269,13 +2260,7 @@ export async function draftHigherCorrection(hostId: string, guard: () => boolean
   try {
     const evidence = await mergeEvidence(nodes, current);
     current();
-    const { content, hints } = joinNodesForResummary(nodes);
-    const prompt = buildResummaryPrompt({ user: ctx.name1, char: ctx.name2, content, level: target.level });
-    const messages: ChatMsg[] = [];
-    const jb = apiSettings.prompts.jailbreak.trim() || JAILBREAK_PROMPT;
-    if (jb) messages.push({ role: 'system', content: jb });
-    messages.push({ role: 'system', content: prompt.system }, { role: 'user', content: prompt.user + hints },
-      { role: 'system', content: prompt.checklist }, { role: 'assistant', content: RESUMMARY_THINKING_PREFILL });
+    const messages = buildResummaryMessages(ctx, nodes, target.level);
     const raw = await sender.send(messages, { beforeFallback: current });
     current();
     const text = llmString(extractJsonObject<{ summary?: string }>(raw)?.summary);
@@ -2302,12 +2287,9 @@ export async function regenerateHigherSummary(hostId: string): Promise<void> {
   const responseGuard = summaryResponseGuard(ctx.chat, Math.max(...nodes.map(n => n.floorHi)), [target.id, ...target.childIds]);
   const evidence=await mergeEvidence(nodes, responseGuard);
   responseGuard();
-  const {content,hints}=joinNodesForResummary(nodes);
-  const prompt=buildResummaryPrompt({user:ctx.name1,char:ctx.name2,content,level:target.level});
   busy=true;engineState.running=true;
   try {
-    const messages:ChatMsg[]=[{role:'system',content:prompt.system},{role:'user',content:prompt.user+hints},
-      {role:'system',content:prompt.checklist},{role:'assistant',content:RESUMMARY_THINKING_PREFILL}];
+    const messages = buildResummaryMessages(ctx, nodes, target.level);
     await trackedSummary(`重建 L${target.level} 总结`,sender,messages,raw=>{
       const parsed=extractJsonObject<{summary?:string}>(raw);const text=llmString(parsed?.summary);
       if(!text)throw new Error('重建返回缺少摘要');return text;

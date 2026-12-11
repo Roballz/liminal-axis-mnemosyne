@@ -22,6 +22,7 @@ import { beforeEach, afterEach, test, expect, vi } from 'vitest';
 import { Library, Transaction, activateLibrary, freshLibraryName } from './db';
 import { serializeDailyActivation, beginVisibleSummaryCommit, bindDaily, syncDaily, dailyState, canonicalLeaves, invalidateDaily, hostVersion, dailyCurrent, captureSummaryEvidence, assertSummaryEvidence, attachSummaryEvidence, confirmFork, dailyBranchChoices, hiddenRoleRepairRefs, dailyBranch, previewArchiveReconnect, reconnectArchive, deleteDailyArchive, chooseNewStory, readDailyReview } from './bridge';
 import { memory } from '@/memory/store';
+import { JAILBREAK_PROMPT } from '@/memory/prompts';
 import { createEmptyMemory } from '@/memory/types';
 import { type STContext, type STMessage } from '@/st/context';
 import { capture, statuses } from './canonical';
@@ -664,6 +665,7 @@ test('retired higher summaries can be rebuilt once from the changed current chil
   vi.spyOn(client,'mainApiAvailable').mockReturnValue(true);vi.spyOn(client,'requestViaMainApi').mockResolvedValue('{"summary":"重建后的高层摘要"}');
   api.apiSettings.summarySuccessPreviewEnabled = true;
   await regenerateHigherSummary('high');
+  expect(vi.mocked(client.requestViaMainApi).mock.calls[0][0][0]).toEqual({ role: 'system', content: JAILBREAK_PROMPT });
   api.apiSettings.summarySuccessPreviewEnabled = false;
   expect(memory.summaries.find(s => s.id === 'high')!.text).toBe('旧高层摘要');
   expect(summaryResponses[0].attempts.at(-1)?.kind).toBe('ready');
@@ -1430,7 +1432,14 @@ test('manual higher rebuild saves immediately when success preview is off', asyn
   summaryResponseUi.selectedId = 0;
   vi.spyOn(api, 'engineActiveHere').mockReturnValue(true); vi.spyOn(api, 'getChannelForTask').mockReturnValue(null);
   vi.spyOn(client, 'mainApiAvailable').mockReturnValue(true); vi.spyOn(client, 'requestViaMainApi').mockResolvedValue('{"summary":"直接重建"}');
-  await regenerateHigherSummary('high');
+  const previous = api.apiSettings.resummaryJailbreak;
+  api.apiSettings.resummaryJailbreak = false;
+  try {
+    await regenerateHigherSummary('high');
+    expect(vi.mocked(client.requestViaMainApi).mock.calls[0][0]).toHaveLength(4);
+  } finally {
+    api.apiSettings.resummaryJailbreak = previous;
+  }
   expect(memory.summaries.find(s => s.id === 'high')!.text).toBe('直接重建');
   expect(summaryResponses[0].applied).toBe(true);
   expect(summaryResponseUi.selectedId).toBe(0);

@@ -9,7 +9,7 @@ import type { STContext, STMessage } from '@/st/context';
 import * as notices from '@/st/toast';
 import { recoverSummaryResponse, regenerateFloor, batchBackfill, batchState, cancelBatchBackfill, checkResummary, currentAutoSummaryPromise, currentSummaryPromise, engineState, handleGenerationIntercept, maybeSummarizePrevAi, syncHiddenNow, openingPendingFloor, planBatches, summarizeFloor as prepareSummaryFloor, summarizeSelected as prepareSelected, resummarizeNow, draftFloorCorrection, draftHigherCorrection } from './engine';
 import { selectInjectionNodes } from './inject';
-import { buildBatchThinking, buildResummaryPrompt, buildSummaryThinking, RESUMMARY_THINKING_CHECKLIST, RESUMMARY_THINKING_PREFILL, RULE_SUMMARY_COMPOSITION, SUMMARY_OUTPUT_PROTOCOL } from './prompts';
+import { buildBatchThinking, buildResummaryPrompt, buildSummaryThinking, JAILBREAK_PROMPT, RESUMMARY_THINKING_CHECKLIST, RESUMMARY_THINKING_PREFILL, RULE_SUMMARY_COMPOSITION, SUMMARY_OUTPUT_PROTOCOL } from './prompts';
 import { renderSourceHints, SOURCE_HINTS_HEADER } from './sourceHints';
 import { flushLeavesNow, loadMemory, memory } from './store';
 import { createEmptyMemory, type LeafExtra, type SummaryDelta } from './types';
@@ -394,13 +394,14 @@ describe('opening generation interception', () => {
 describe('summary request roles', () => {
   const originalPrompts = { ...settings.apiSettings.prompts };
   const originalBatch = {
+    resummaryJailbreak: settings.apiSettings.resummaryJailbreak,
     batchMaxFloors: settings.apiSettings.batchMaxFloors,
     batchMaxChars: settings.apiSettings.batchMaxChars,
   };
 
   beforeEach(() => {
     Object.assign(settings.apiSettings.prompts, { summary: '', resummary: '', resummary2: '' });
-    Object.assign(settings.apiSettings, { batchMaxFloors: 2, batchMaxChars: 10000 });
+    Object.assign(settings.apiSettings, { batchMaxFloors: 2, batchMaxChars: 10000, resummaryJailbreak: false });
   });
 
   afterEach(() => {
@@ -419,7 +420,9 @@ describe('summary request roles', () => {
     await summarizeFloor(0);
 
     expect(client.requestViaMainApi).toHaveBeenCalledOnce();
-    const tail = vi.mocked(client.requestViaMainApi).mock.calls[0][0].slice(-4);
+    const messages = vi.mocked(client.requestViaMainApi).mock.calls[0][0];
+    expect(messages[0]).toEqual({ role: 'system', content: JAILBREAK_PROMPT });
+    const tail = messages.slice(-4);
     const thinking = buildSummaryThinking('User');
     expect(tail).toEqual([
       { role: 'system', content: expect.stringContaining(custom ? '【柏宝书主角档案兼容协议】' : '【物品规则】') },
@@ -620,7 +623,9 @@ describe('summary request roles', () => {
     expect(await batchBackfill({ floors: [1, 3] })).toMatchObject({ done: 2, total: 2, cancelled: false });
 
     expect(client.requestViaMainApi).toHaveBeenCalledOnce();
-    const tail = vi.mocked(client.requestViaMainApi).mock.calls[0][0].slice(-4);
+    const messages = vi.mocked(client.requestViaMainApi).mock.calls[0][0];
+    expect(messages[0]).toEqual({ role: 'system', content: JAILBREAK_PROMPT });
+    const tail = messages.slice(-4);
     const thinking = buildBatchThinking(2);
     expect(tail).toEqual([
       { role: 'system', content: expect.stringContaining('长度必须等于 2') },
@@ -669,6 +674,7 @@ describe('summary request roles', () => {
 describe.each(['automatic', 'manual'] as const)('compression audit output (%s)', mode => {
   const originalPrompts = { ...settings.apiSettings.prompts };
   const original = {
+    resummaryJailbreak: settings.apiSettings.resummaryJailbreak,
     leafBatchThreshold: settings.apiSettings.leafBatchThreshold,
     leafKeepRecent: settings.apiSettings.leafKeepRecent,
     resummaryThreshold: settings.apiSettings.resummaryThreshold,
@@ -714,6 +720,20 @@ describe.each(['automatic', 'manual'] as const)('compression audit output (%s)',
     return mode === 'automatic' ? checkResummary() : (await summarizeSelected(ids)).made;
   }
 
+  it.each([
+    { level: 0, enabled: false, custom: '' },
+    { level: 1, enabled: false, custom: '自定义破限文本' },
+    { level: 2, enabled: true, custom: '自定义破限文本' },
+  ])('L1 及以上总结合并遵循破限开关 ($level, $enabled)', async ({ level, enabled, custom }) => {
+    settings.apiSettings.resummaryJailbreak = enabled;
+    settings.apiSettings.prompts.jailbreak = custom;
+    expect(await compress(seedInputs(level))).toBe(1);
+    const messages = vi.mocked(client.requestViaMainApi).mock.calls[0][0];
+    expect(messages.slice(0, -4)).toEqual(enabled ? [{ role: 'system', content: custom }] : []);
+    const contents = messages.slice(-4).map(m => m.content).join('\n');
+    expect(contents).not.toContain(custom || JAILBREAK_PROMPT);
+  });
+
   it.each([0, 1, 2])('sends a checklist and prefill, storing only final data (input level=%s)', async level => {
     const ids = seedInputs(level);
     const finalSummary = 'The confirmed merged facts.';
@@ -725,6 +745,7 @@ describe.each(['automatic', 'manual'] as const)('compression audit output (%s)',
     expect(await compress(ids)).toBe(1);
     expect(client.requestViaMainApi).toHaveBeenCalledOnce();
     const messages = vi.mocked(client.requestViaMainApi).mock.calls[0][0];
+    expect(messages[0]).toEqual({ role: 'system', content: JAILBREAK_PROMPT });
     expect(messages.slice(-4)).toEqual([
       { role: 'system', content: expect.stringContaining('{ "summary":') },
       expect.objectContaining({ role: 'user' }),
@@ -1389,6 +1410,18 @@ describe('逐层修订的 AI 草稿', () => {
     );
     return memory.summaries.find(s => s.id === 'target-L2')!;
   }
+  it.each([false, true])('修订总结采用当前破限设置（%s）', async enabled => {
+    const target = setupHigher();
+    const original = settings.apiSettings.resummaryJailbreak;
+    settings.apiSettings.resummaryJailbreak = enabled;
+    try {
+      await draftHigherCorrection(target.id, () => true);
+      const messages = vi.mocked(client.requestViaMainApi).mock.calls[0][0];
+      expect(messages.slice(0, -4)).toEqual(enabled ? [{ role: 'system', content: JAILBREAK_PROMPT }] : []);
+    } finally {
+      settings.apiSettings.resummaryJailbreak = original;
+    }
+  });
   it('仅用本条下级生成可编辑草稿，不保存正文、确认上层或重复归档', async () => {
     const target = setupHigher(), original = JSON.stringify(memory.summaries);
     const synchronize = vi.spyOn(bridge, 'syncDaily');

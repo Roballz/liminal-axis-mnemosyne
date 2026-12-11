@@ -23,6 +23,7 @@ it('缺失的破限配置跟随内置默认,不自动开启 Query 破限', async
   mock.ctx.extensionSettings.mnemosyne_daily = { prompts: { summary: '保留摘要模板' } };
   const { apiSettings, hydrateSettings } = await import('./settings'); hydrateSettings();
   expect(apiSettings.prompts.jailbreak).toBe('');
+  expect(apiSettings.resummaryJailbreak).toBe(true);
   expect(apiSettings.prompts.summary).toBe('保留摘要模板');
   expect(apiSettings.vector.queryRewriteJailbreak).toBe(false);
 });
@@ -34,6 +35,7 @@ it.each(['', '  自定义破限正文  ', '<sanctuary_override_directive>已保�
   let settings = await import('./settings'); settings.hydrateSettings();
   expect(settings.apiSettings.prompts.jailbreak).toBe(jailbreak);
   expect(settings.apiSettings.vector.queryRewriteJailbreak).toBe(true);
+  settings.apiSettings.resummaryJailbreak = false;
   settings.apiSettings.vector.queryRewriteJailbreak = false;
   await (await import('vue')).nextTick();
   settings.flushSettingsNow();
@@ -43,6 +45,7 @@ it.each(['', '  自定义破限正文  ', '<sanctuary_override_directive>已保�
   expect(settings.apiSettings.prompts.jailbreak).toBe(jailbreak);
   expect(settings.apiSettings.prompts.summary).toBe('保留摘要模板');
   expect(settings.apiSettings.vector.queryRewriteJailbreak).toBe(false);
+  expect(settings.apiSettings.resummaryJailbreak).toBe(false);
 });
 it.each([undefined, null, 'true', 1])('旧配置缺失或非法值 %s 都关闭', async value => {
   mock.ctx.extensionSettings.mnemosyne_daily = { summarySuccessPreviewEnabled: value };

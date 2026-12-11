@@ -347,7 +347,7 @@ const PROMPT_METAS: PromptMeta[] = [
   {
     key: 'jailbreak',
     label: '破限提示词',
-    hint: '内置默认已更新为 NVWA 核心。用于摘要/总结；Query 重写仅在启用破限时附加。留空或恢复默认后点击完成，使用新版默认；已有自定义内容不会被升级覆盖。',
+    hint: '单楼和批量摘要会使用此提示词。L1 及以上总结和 Query 重写各有独立开关。留空或恢复默认后点击完成，即使用内置 NVWA 核心。',
     builtin: JAILBREAK_PROMPT,
     macros: [],
   },
@@ -1286,6 +1286,10 @@ function exportPublicApiDocument() {
               </span>
               <Icon name="edit" class="bbs-prompt-edit" />
             </button>
+            <label v-if="m.key === 'jailbreak'" class="bbs-switch-row">
+              <span class="bbs-field-label">总结时注入破限提示词（L1 及以上）</span>
+              <input v-model="apiSettings.resummaryJailbreak" type="checkbox" class="bbs-checkbox" />
+            </label>
           </li>
         </ul>
       </Collapsible>
