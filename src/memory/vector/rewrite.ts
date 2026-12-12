@@ -15,7 +15,7 @@ import { textList, type RecallContext } from '../contextTags';
  * INTENT 兼作 rerank 的 query。任何失败都抛错，召回侧清空本轮注入，不降级改写。
  */
 
-import type { STMessage } from '@/st/context';
+import type { STContext, STMessage } from '@/st/context';
 import { getContext } from '@/st/context';
 import { apiSettings, resolveVectorModel } from '@/api/settings';
 import { deriveMemory, getLeaf, leafValid } from '../apply';
@@ -56,10 +56,11 @@ function cleanFloor(m: STMessage): string {
  * 构造状态快照文本(只含滚出窗口、长期有效的 items/plans)。
  * upTo = 第一个无叶子楼的索引(快照截到它之前)。无有意义内容返回空串。
  */
-function buildStateSnapshot(st: ReturnType<typeof deriveMemory>): string {
+function buildStateSnapshot(st: ReturnType<typeof deriveMemory>, protagonistName: string): string {
   const lines: string[] = [];
   if (Object.values(st.protagonist).some(Boolean)) {
-    lines.push(`主角当前档案:\n${fmtProtagonist(st.protagonist)}`);
+    const name = st.protagonist.aliases?.length && protagonistName ? `（主名：${protagonistName}）` : '';
+    lines.push(`主角当前档案${name}:\n${fmtProtagonist(st.protagonist)}`);
   }
   if (st.items.length) {
     lines.push(`物品清单:\n${fmtItems(st.items.map(i => ({ name: i.name, qty: i.qty, desc: i.desc, carried: i.carried, location: i.location })))}`);
@@ -96,7 +97,7 @@ function findSnapshotCut(chat: STMessage[], windowStart: number): number {
  *  - 状态快照不独立成 system,而是**拼进对话消息正文**(放在 cut 点前一条之后、洞楼之前),
  *    保持中间无 system,从而兼容「system 只能在开头」的渠道。
  */
-function buildMessages(chat: STMessage[]): { messages: ChatMsg[]; eventIds: Set<string> } {
+function buildMessages(chat: STMessage[], ctx: STContext): { messages: ChatMsg[]; eventIds: Set<string> } {
   const windowStart = resolveKeepStart(chat);
   const cut = findSnapshotCut(chat, windowStart);
   // Synchronous, request-local reuse. A full-chat catalog and an earlier cutoff
@@ -119,7 +120,7 @@ function buildMessages(chat: STMessage[]): { messages: ChatMsg[]; eventIds: Set<
     if (jb) systemContent = `${jb}\n\n${systemContent}`;
   }
   const contextOn = apiSettings.vector.recall.rrfContextEnabled;
-  const catalog = contextOn ? contextCatalog(chat, stateAt(chat.length)) : undefined;
+  const catalog = contextOn ? contextCatalog(chat, stateAt(chat.length), ctx) : undefined;
   if (catalog) systemContent += `\n${CONTEXT_PROTOCOL}\n可引用事项目录：${JSON.stringify(catalog)}`;
   const messages: ChatMsg[] = [{ role: 'system', content: systemContent }];
 
@@ -136,7 +137,7 @@ function buildMessages(chat: STMessage[]): { messages: ChatMsg[]; eventIds: Set<
   }
 
   // 状态快照:拼进对话消息正文(不独立成 system)。语义 = 截止 cut(第一个无叶子楼)之前的确凿状态。
-  const snapshot = buildStateSnapshot(stateAt(cut));
+  const snapshot = buildStateSnapshot(stateAt(cut), ctx.name1);
   if (snapshot) {
     if (!convo.length) {
       // 窗口无可用对话消息 → 兜底放一条 user 承载(仍非 system)
@@ -256,7 +257,7 @@ export async function rewriteQuery(signal?: AbortSignal, inputChat?: STMessage[]
   const chat = inputChat ?? recallInputChat(ctx?.chat ?? []);
   if (!chat.length) throw new Error('无对话上下文可重写');
 
-  const { messages, eventIds } = buildMessages(chat);
+  const { messages, eventIds } = buildMessages(chat, ctx);
   const queryParams = {
     temperature: 0.1,
     top_p: 0.8,
@@ -314,12 +315,11 @@ export async function rewriteQuery(signal?: AbortSignal, inputChat?: STMessage[]
 }
 
 const CONTEXT_PROTOCOL = `本轮在 INTENT 和 Q 行之外，追加一行 CONTEXT: {"participants":["当前正文实际在场人物的规范名字"],"eventIds":[]}。
-只从最新正文判断当前场景，不把历史摘要中被提及者算作在场；优先沿用目录人物名字。高概率相关才填事件ID，只能引用目录已有ID，拿不准留空。没有相关事件时 eventIds 为空；人物不明时也留空。计划/悬念关联已停用，不输出 planIds。
-这些标识只用于额外召回偏好，不写入 Q，不因目录出现某事件就让所有查询围绕它，仍保持原有多角度检索。`;
-function contextCatalog(chat: STMessage[], st: ReturnType<typeof deriveMemory>) {
-  const ctx = getContext();
+只从最新正文判断当前场景，participants 只填主名，仅被提及或只出现在历史摘要中的人不算在场，身份不明时留空。高概率相关才填事件ID，只能引用目录已有ID，拿不准留空。没有相关事件时 eventIds 为空。计划/悬念关联已停用，不输出 planIds。
+事件ID只用于额外召回偏好，不写入 Q，不因目录出现某事件就让所有查询围绕它，仍保持原有多角度检索。`;
+function contextCatalog(chat: STMessage[], st: ReturnType<typeof deriveMemory>, ctx: STContext) {
   return {
-    participants: [...new Set([ctx?.name1, ctx?.name2, ...st.npcs.map(n => n.name), ...chat.flatMap(m => getLeaf(m)?.tags?.participants ?? [])].filter((s): s is string => !!s))].slice(0, 200),
+    participants: [...new Set([ctx.name1, ctx.name2, ...st.npcs.map(n => n.name), ...chat.flatMap(m => getLeaf(m)?.tags?.participants ?? [])].filter((s): s is string => !!s))].slice(0, 200),
     events: currentEventHints(),
   };
 }

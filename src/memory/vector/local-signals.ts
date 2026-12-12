@@ -15,11 +15,17 @@ const fields: Field[] = ['participants', 'mentioned', 'concepts', 'hooks', 'even
 // introduce another identity. The literal spelling remains searchable.
 export function personNames(people: LocalPerson[]) {
   const owners = new Map<string, Set<string>>();
+  const singleAliases = new Set<string>();
   for (const person of people) {
     const name = nameKey(person.name);
     for (const value of [name, ...(person.aliases ?? [])]) {
       const term = nameKey(value);
       if (!term || !name) continue;
+      // 单字别名留给模型按语境辨认，不建立任一方向的本地扩展。
+      if (term !== name && /^.$/u.test(term)) {
+        singleAliases.add(term);
+        continue;
+      }
       const set = owners.get(term) ?? new Set<string>();
       set.add(name); owners.set(term, set);
     }
@@ -33,6 +39,8 @@ export function personNames(people: LocalPerson[]) {
   }
   return { resolve(term: string): string[] {
     const names = owners.get(term);
+    // 旧人物标签和 CONTEXT 也能直接传入别名。若另有人以该字为主名，仍按主名查。
+    if (!names && singleAliases.has(term)) return [];
     return names?.size === 1 ? [...(byName.get([...names][0]) ?? [term])] : [term];
   }, terms: owners.keys() };
 }
@@ -104,6 +112,7 @@ export class RecallTagIndex {
     }
     const person = (term: string, explicit: boolean) => {
       const forms = names.resolve(term);
+      if (!forms.length) return;
       const group = 'person:' + forms[0];
       for (const form of forms) {
         const postings = this.postings.get(form);

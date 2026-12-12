@@ -1529,6 +1529,10 @@ async function summarizeBatchWork(
   const events = mnEvidence?.view ? await eventHintsBefore(await activeLibrary(), mnEvidence.view, beforeIndex) : [];
   prompt.system += `\n${SUMMARY_TAG_PROTOCOL}\n批量时每个 floors 元素增加 tags；仍不执行 plans 增删改。只关联本批开始前已存在的事件。`;
   prompt.user += `\n已有事件（只读）：${JSON.stringify(events)}`;
+  // 批量摘要没有单楼的完整名册。复用批前状态，每批只给一次称呼对照。
+  const aliases = [{ name: ctx.name1, aliases: stateBefore.protagonist.aliases }, ...stateBefore.npcs]
+    .filter(p => p.name && p.aliases?.length).map(p => [p.name, p.aliases]);
+  if (aliases.length) prompt.user += `\n称呼对照（只读，每项为[主名,别名列表]，不代表在场）：${JSON.stringify(aliases)}`;
   const tableRequest = await prepareSummaryTables(mnEvidence?.view, chat, block);
   if (tableRequest) { prompt.system += tableRequest.system + '\n本次为批量摘要：保留根对象 floors，customTables 放在根对象与 floors 并列，返回整批按顺序结算后的净变化，不放进各楼对象。'; prompt.user += tableRequest.user; }
   const { checklist, prefill } = buildBatchThinking(block.length);

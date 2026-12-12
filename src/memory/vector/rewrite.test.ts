@@ -74,9 +74,9 @@ it.each([
     if (i === 1 && hole) continue;
     m.extra = { bbs_leaf: { id: `synthetic-${i}`, text: '合成摘要', createdAt: 1, v: 1,
       delta: { protagonist: { aliases: ['本地主角称呼'] },
-        npcs: { add: [{ name: i === 0 ? '截止前人物' : '截止后人物', aliases: ['本地人物称呼'] }] } } } };
+        npcs: { add: [{ name: i === 0 ? '截止前人物' : '截止后人物', aliases: ['本地人物称呼', '岚'] }] } } } };
   }
-  vi.spyOn(host, 'getContext').mockReturnValue({ chat, getRequestHeaders: () => ({}) } as any);
+  vi.spyOn(host, 'getContext').mockReturnValue({ chat, name1: '合成主角', getRequestHeaders: () => ({}) } as any);
   vi.spyOn(engine, 'resolveKeepStart').mockReturnValue(0);
   const derive = vi.spyOn(apply, 'deriveMemory');
   const hints = vi.spyOn(bridge, 'currentEventHints').mockReturnValue([{ id: 'sent', title: '请求前事件', status: 'open' }]);
@@ -94,7 +94,11 @@ it.each([
   const snapshot = messages.filter((m: any) => m.role !== 'system').map((m: any) => m.content).join('\n');
   expect(snapshot).toContain('截止前人物');
   expect(snapshot).toContain('本地主角称呼');
-  expect(snapshot).toContain('本地人物称呼');
+  expect(snapshot).toContain('本地人物称呼、岚');
+  expect(snapshot).toContain('合成主角');
+  expect(snapshot).toContain('单字别名');
+  expect(snapshot).toContain('Q 和 Q* 中的人名用主名');
+  expect(snapshot.includes('participants 只填主名')).toBe(contextOn);
   if (hole) expect(snapshot).not.toContain('截止后人物');
   else expect(snapshot).toContain('截止后人物');
 });

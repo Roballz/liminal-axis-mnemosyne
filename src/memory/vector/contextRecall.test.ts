@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest';
 import { normalizeTags } from '../contextTags';
 import { prioritizeRrf } from './contextRecall';
+import { personNames } from './local-signals';
 import { fuseCandidates, selectRecall, type HybridHit } from './hybrid';
 
 const cfg = { rrfContextEnabled: true, rrfOtherEmbeddingThreshold: .9, rrfBm25Exemption: 1, rrfAssociationBoost: .15 };
@@ -21,6 +22,15 @@ it('全量RRF后优先在场/公开/高相关例外，旧数据和其他人物�
   expect(ranked.find(h => h.leafId === 'public')?.rrfScore).toBe(.025);
   expect(prioritizeRrf(inputs, [], undefined, cfg).map(h => h.leafId)).toEqual(inputs.map(h => h.leafId));
   expect(prioritizeRrf(inputs, [], { ...context, participants: [] }, cfg).map(h => h.leafId)).toEqual(inputs.map(h => h.leafId));
+});
+
+it('同场优先只接受主名和多字别名，单字旧标签不获加权', () => {
+  const { resolve } = personNames([{ name: '林秋', aliases: ['秋', '小秋'] }]);
+  const inputs = [hit('other', .04), ...['秋', '林秋'].map(n => hit(n, .03, { tags: normalizeTags({ participants: [n] }) }))];
+  const first = (n: string) => prioritizeRrf(inputs, [], { ...context, participants: [n] }, cfg, false, resolve)[0].leafId;
+  expect(first('秋')).toBe('other');
+  expect(first('小秋')).toBe('林秋');
+  expect(first('林秋')).toBe('林秋');
 });
 
 it('事件只加一次有限分，旧计划关联不加分，不改原RRF分、向量分或原始榜', () => {

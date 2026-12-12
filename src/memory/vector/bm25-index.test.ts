@@ -1,6 +1,7 @@
 import 'fake-indexeddb/auto';
 import { expect, it, vi } from 'vitest';
 import MiniSearch from 'minisearch';
+import { personNames } from './local-signals';
 import { LexicalIndex, tokenize, type LexicalRequest } from './bm25-index';
 
 const request = (): LexicalRequest => ({ database: crypto.randomUUID(), scope: 'chat:A',
@@ -81,6 +82,36 @@ it('正文无同词时，提及人物、独有别名、伏笔和真实事件仍�
   req.exclude = ['past'];
   expect(await find('遗失档案')).toEqual([]);
   await index.flushPending();
+});
+
+it('单字别名不从正文或旧人物标签触发，也不参与双向别名分词', async () => {
+  const req: LexicalRequest = { ...request(), topK: 10, documents: [
+    { id: 'here', text: '递出信封', tags: { eventIds: [], participants: ['林秋'] } },
+    { id: 'mentioned', text: '谈起旧事', tags: { eventIds: [], mentioned: ['林秋'] } },
+    { id: 'legacy', text: '离开车站', tags: { eventIds: [], participants: ['绝'], mentioned: ['绝'] } },
+    { id: 'word', text: '拒绝' }, { id: 'name', text: '林秋' }, { id: 'single', text: '绝' },
+  ], local: { people: [{ name: '林秋', aliases: ['绝', '小秋'] }] } };
+  const index = new LexicalIndex();
+  const find = async (...queries: string[]) => (await index.search({ ...req, queries })).hits;
+  expect((await find('拒绝', '绝对')).map(h => h.id)).toEqual(['word']);
+  expect((await find('绝')).map(h => h.id)).toEqual(['single']);
+  for (const q of ['林秋', '小秋']) {
+    const hits = await find(q);
+    expect(hits.map(h => h.id).sort()).toEqual(['here', 'mentioned', 'name']);
+    if (q === '小秋') expect(hits.find(h => h.id === 'name')?.reasons).toContain('别名分词 小秋→林秋');
+  }
+  req.local!.context = { participants: ['绝'], eventIds: [], planIds: [] };
+  expect(await find('无匹配')).toEqual([]);
+  await index.flushPending();
+});
+
+it('单字按 Unicode 码点判断，保留同字主名与未登记的真实姓名', () => {
+  const names = personNames([{ name: '林秋', aliases: [' 𠮷 ', 'Ａ', '雨', '小秋'] }, { name: '雨' }]);
+  expect(names.resolve('𠮷')).toEqual([]);
+  expect(names.resolve('a')).toEqual([]);
+  expect(names.resolve('雨')).toEqual(['雨']);
+  expect(names.resolve('云')).toEqual(['云']);
+  expect(names.resolve('林秋')).toEqual(['林秋', '小秋']);
 });
 
 it('单条改标签只写差量，重开和删除后均不残留旧词', async () => {

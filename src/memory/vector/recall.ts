@@ -403,7 +403,7 @@ async function executeVectorRecall(signal: AbortSignal): Promise<void> {
   const roster = tailChangesPeople ? deriveMemory(chat) : memory;
   const people = [{ name: ctx.name1 ?? '', aliases: roster.protagonist.aliases }, ...roster.npcs]
     .filter(p => p.name).map(p => ({ name: p.name, aliases: p.aliases ? [...p.aliases] : undefined }));
-  const cacheKey = sourceKey && knowledgeStoreReady && (!dailyInstalled() || canonicalView) ? `hybrid-v8|${await digest([
+  const cacheKey = sourceKey && knowledgeStoreReady && (!dailyInstalled() || canonicalView) ? `hybrid-v9|${await digest([
     database, scopes, sourceKey, settingsAtStart, fingerprint, summaryWanted, leafVersion,
     canonicalView ? [canonicalLib!.db.name, canonicalView.branch.story, canonicalView.branch.id,
       canonicalPolicy] : null,

@@ -434,6 +434,8 @@ describe('summary request roles', () => {
     ]);
     expect(tail[0].content).not.toContain('The first response.');
     expect(tail[0].content).toContain('逐楼核对下列三个字符串数组');
+    expect(tail[0].content).toContain('participants 和 mentioned 只填主名');
+    expect(tail[0].content).toContain('单字别名');
     expect(tail[1].content).toContain('[M1-P1] The first response.');
     expect(tail[1].content).not.toContain('═══ 【物品规则】');
     expect(tail[1].content).not.toContain(SOURCE_HINTS_HEADER);
@@ -649,6 +651,23 @@ describe('summary request roles', () => {
     expect(tail[1].content.match(/\[M\d+-P\d+\]/g)).toEqual(['[M1-P1]', '[M2-P1]', '[M3-P1]', '[M4-P1]']);
     expect(tail[1].content.indexOf('The first response.')).toBeLessThan(tail[1].content.indexOf('The second response.'));
     expect([chat[1], chat[3]].map(m => m.extra?.bbs_leaf?.text)).toEqual(floors.map(f => f.summary));
+  });
+
+  it('批量摘要仅附一次批前别名对照，排除后续楼层的称呼', async () => {
+    const prior = leaf(), future = { ...leaf(), id: 'future' };
+    prior.delta = { protagonist: { aliases: ['青'] }, npcs: { add: [{ name: '林秋', aliases: ['秋', '小秋'] }] } };
+    future.delta = { npcs: { add: [{ name: '未来人物', aliases: ['未来称呼'] }] } };
+    useChat([message(false, { extra: { bbs_leaf: prior } }), message(true), message(), message(true), message(),
+      message(false, { extra: { bbs_leaf: future } })]);
+    vi.mocked(client.requestViaMainApi).mockResolvedValue(JSON.stringify({ floors: [1, 2].map(n => ({ ...summary, n })) }));
+    expect(await batchBackfill({ floors: [2, 4] })).toMatchObject({ done: 2 });
+    expect(client.requestViaMainApi).toHaveBeenCalledOnce();
+    const messages = vi.mocked(client.requestViaMainApi).mock.calls[0][0];
+    const [system, input] = messages.slice(-4);
+    expect(system.content).toContain('participants 和 mentioned 只填主名');
+    expect(input.content).toContain('["User",["青"]]');
+    expect(input.content.split('["林秋",["秋","小秋"]]')).toHaveLength(2);
+    expect(input.content).not.toContain('未来称呼');
   });
 
   it('keeps each batch reminder inside its own floor with original message IDs', async () => {
