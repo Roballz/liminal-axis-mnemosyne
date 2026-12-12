@@ -82,13 +82,31 @@ export interface HostObservation {
     messages: HostMessage[];
     memories: HostMemory[];
 }
+// Only immutable strings survive between transactions. A different writer,
+// branch or activation invalidates the shortcut before any database row is reused.
+interface SyncEvidence {
+    stamp: number;
+    scope: string;
+    bodies: Map<string, string>;
+    tags: Map<string, { hostId: string; json?: string }>;
+}
+const syncEvidence = new WeakMap<Library, SyncEvidence>();
+
 /** Hash before the write transaction: exact tag-only host edits retain all selected provenance. */
 async function tagOnlyRevisions(lib: Library, observation: HostObservation) {
     const selected = await lib.transaction(['host_bindings', 'branches', 'memory_views', 'memory_revisions'], 'readonly', async tx => {
         const binding = (await tx.all<Binding>('host_bindings')).find(b => !b.detached && b.scope === observation.scope);
         const branch = binding && await tx.get<Branch>('branches', binding.branch);
         const selection = branch?.view && await tx.get<MemoryView>('memory_views', branch.view);
-        return selection ? await Promise.all(Object.values(selection.selections).map(id => tx.get<MemoryRevision>('memory_revisions', id))) : [];
+        if (!selection) return [];
+        const prior = syncEvidence.get(lib);
+        const warm = prior?.scope === observation.scope && prior.stamp === await tx.writeStamp() ? prior : undefined;
+        const hosts = new Map(observation.memories.map(host => [host.hostId, host]));
+        const ids = Object.values(selection.selections).filter(id => {
+            const saved = warm?.tags.get(id);
+            return !saved || saved.json !== JSON.stringify(hosts.get(saved.hostId)?.tags);
+        });
+        return Promise.all(ids.map(id => tx.get<MemoryRevision>('memory_revisions', id)));
     });
     const byHost = new Map(selected.filter((m): m is MemoryRevision => !!m).map(m => [m.hostId, m]));
     const matches = await Promise.all(observation.memories.map(async host => {
@@ -154,7 +172,7 @@ async function publishSnapshot(tx: Transaction, branch: Branch, refs: SourceRef[
     return snapshot;
 }
 export async function synchronize(lib: Library, observation: HostObservation, baseline?: { branch?: Branch; binding?: Binding; retireHistory?: boolean; isCurrent(): boolean },
-    onCaptured?: (view: CapturedView) => void): Promise<Branch> {
+    onCaptured?: (view: CapturedView, stamp: number) => void): Promise<Branch> {
     check(
         observation.scope && new Set(observation.messages.map((m) => m.key)).size === observation.messages.length,
         '消息映射身份重复，需要人工核对',
@@ -164,6 +182,7 @@ export async function synchronize(lib: Library, observation: HostObservation, ba
     const tagUpdates = await tagOnlyRevisions(lib, observation);
     let removedEventSources = new Set<string>();
     let captured: CapturedView | undefined;
+    let committedStamp = 0;
     let rememberFamilies: (() => void) | undefined;
     const synchronized = await lib.transaction(STORES, 'readwrite', async (tx) => {
         if (baseline?.branch) {
@@ -661,6 +680,9 @@ export async function synchronize(lib: Library, observation: HostObservation, ba
             // Reuse descriptors and selected revisions already read in this transaction.
             // Existing bodies are still read and validated once: host observation text
             // is not evidence that its stored payload exists or has the right identity.
+            const stamp = await tx.writeStamp(), prior = syncEvidence.get(lib);
+            committedStamp = stamp + 1;
+            const warm = prior?.scope === observation.scope && prior.stamp === stamp ? prior.bodies : undefined;
             const sources = await Promise.all(refs.map(async ref => {
                 const source = captureRevisions!.get(ref.revision)!;
                 if (source.bodySchema !== 1) {
@@ -668,6 +690,8 @@ export async function synchronize(lib: Library, observation: HostObservation, ba
                     return source as CurrentRevision;
                 }
                 if (writtenBodies!.has(source.id)) return { ...source, content: writtenBodies!.get(source.id)! };
+                const content = warm?.get(source.id);
+                if (content !== undefined) return { ...source, content };
                 const body = await tx.get<SourceBody>('source_bodies', source.id);
                 check(body, '当前正文版本缺失');
                 check(body.owner === source.owner && body.story === source.story && body.content.length === source.bodyLength,
@@ -684,7 +708,12 @@ export async function synchronize(lib: Library, observation: HostObservation, ba
     });
     rememberFamilies?.();
     eventSourcesChecked(lib, synchronized, removedEventSources);
-    if (captured) onCaptured!(captured);
+    if (captured) {
+        syncEvidence.set(lib, { scope: observation.scope, stamp: committedStamp,
+            bodies: new Map([...captured.sources].map(([id, source]) => [id, source.content])),
+            tags: new Map(captured.memories.map(m => [m.id, { hostId: m.hostId, json: JSON.stringify(m.tags) }])) });
+        onCaptured!(captured, committedStamp);
+    }
     return synchronized;
 }
 export async function capture(

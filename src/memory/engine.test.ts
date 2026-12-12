@@ -210,17 +210,19 @@ it('正常摘要把中途进展和人物标签一起落叶，不再接受计划�
   useChat(chat);
   vi.mocked(client.requestViaMainApi).mockResolvedValue(JSON.stringify({ ...summary,
     plans: { update: [{ id, currentProgress: '已找到玉佩', remaining: '交还主人' }] },
-    tags: { participants: ['User', 'Character'], planIds: [id], eventIds: ['invented'], public: { reason: '猜测' } },
+    tags: { participants: ['User', 'Character'], mentioned: ['店主'], concepts: ['玉佩'], hooks: ['缺失的挂绳'], planIds: [id], eventIds: ['invented'], public: { reason: '猜测' } },
   }));
   await summarizeFloor(2);
   const saved = chat[2].extra!.bbs_leaf as LeafExtra;
-  expect(saved.tags).toEqual({ version: 1, planIds: [], eventIds: [], participants: ['User', 'Character'] });
+  expect(saved.tags).toEqual({ version: 1, planIds: [], eventIds: [], participants: ['User', 'Character'],
+    mentioned: ['店主'], concepts: ['玉佩'], hooks: ['缺失的挂绳'] });
   expect(memory.plans[0]).toMatchObject({ id, currentProgress: '已找到玉佩', remaining: '交还主人' });
   expect(memory.plans[0].relatedLeafIds).toBeUndefined();
   expect(engineState.lastPlanWrite?.text).toContain('更新 1');
   const request = JSON.stringify(vi.mocked(client.requestViaMainApi).mock.calls[0]);
   expect(request).toContain('plans.update');
   expect(request).toContain('摘要标签协议');
+  for (const field of ['mentioned', 'concepts', 'hooks']) expect(request).toContain(field);
 });
 
 it('新增计划/悬念、短编号更新、了结经过实际摘要保存和重载，超长字段截取而非丢弃', async () => {
@@ -431,6 +433,7 @@ describe('summary request roles', () => {
       { role: 'assistant', content: thinking.prefill },
     ]);
     expect(tail[0].content).not.toContain('The first response.');
+    expect(tail[0].content).toContain('逐楼核对下列三个字符串数组');
     expect(tail[1].content).toContain('[M1-P1] The first response.');
     expect(tail[1].content).not.toContain('═══ 【物品规则】');
     expect(tail[1].content).not.toContain(SOURCE_HINTS_HEADER);
@@ -615,7 +618,8 @@ describe('summary request roles', () => {
       message(true, { mes: 'Continue the story.' }), message(false, { mes: 'The second response.' }),
     ];
     useChat(chat);
-    const floors = [1, 2].map(n => ({ ...summary, n, summary: `Verified floor ${n}.` }));
+    const floors = [1, 2].map(n => ({ ...summary, n, summary: `Verified floor ${n}.`,
+      tags: { mentioned: ['访客' + n], concepts: ['凭证' + n], hooks: ['失踪的钥匙' + n] } }));
     vi.mocked(client.requestViaMainApi).mockResolvedValue(
       `<thinking>Per-floor source records.</thinking>{"floors":[]}\n${JSON.stringify({ floors })}\n<thinking>核对 {"floors": []}`,
     );
@@ -635,6 +639,8 @@ describe('summary request roles', () => {
     ]);
     expect(tail[0].content).not.toContain('The first response.');
     expect(tail[0].content).toContain(RULE_SUMMARY_COMPOSITION);
+    expect(tail[0].content).toContain('每个 floors 元素增加 tags');
+    for (const [i, floor] of [1, 3].entries()) expect(chat[floor].extra?.bbs_leaf?.tags).toMatchObject(floors[i].tags);
     expect(tail[1].content).not.toContain('【批量任务说明(关键)】');
     expect(tail[1].content).toContain('━━ 第 1 楼 ━━\n【用户·User】\n[M1-P1] Start the story.');
     expect(tail[1].content).toContain('[M2-P1] The first response.');

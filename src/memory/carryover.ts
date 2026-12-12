@@ -153,6 +153,7 @@ function encodeStateAsDelta(state: ReturnType<typeof deriveMemory>, leafId: stri
     delta.npcs = {
       add: state.npcs.map(n => ({
         name: n.name,
+        ...(n.aliases?.length ? { aliases: [...n.aliases] } : {}),
         gender: n.gender,
         // 年龄连同原锚点一起带走:不带 ageTime 的话,种子叶子重放会把锚点刷成建新对话当天,年龄推算全错
         age: n.age,

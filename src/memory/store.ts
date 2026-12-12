@@ -78,6 +78,7 @@ export function recomputeDerived(onlyIfChanged = false): void {
   memory.state.locationPath = d.state.locationPath;
   memory.state.sceneFocus = d.state.sceneFocus;
   // 年龄(age+ageTime 锚点对)也在 protagonist 上,漏拷会让 UI/注入永远读不到主角年龄
+  memory.protagonist.aliases = d.protagonist.aliases;
   for (const key of ['gender', 'age', 'ageTime', 'identity', 'appearance', 'outfit', 'condition'] as const) {
     memory.protagonist[key] = d.protagonist[key];
   }

@@ -1024,7 +1024,7 @@ function exportPublicApiDocument() {
           <span class="bbs-field-label">编辑后弹窗处理摘要</span>
           <input v-model="apiSettings.summaryEditPromptEnabled" type="checkbox" class="bbs-checkbox" />
         </label>
-        <p class="bbs-field-hint">默认关闭。开启后，可在聊天中核对楼层、编辑摘要和在场人物、调整所属事件链，一次保存。AI 更新只重写本楼摘要，成功后可另选事件链重写概要。</p>
+        <p class="bbs-field-hint">默认关闭。开启后，可在聊天中核对楼层、编辑摘要、在场人物和召回标签、调整所属事件链，一次保存。AI 更新只重写本楼摘要，成功后可另选事件链重写概要。</p>
         <label class="bbs-switch-row">
           <span class="bbs-field-label">启用自动摘要</span>
           <input v-model="apiSettings.autoSummaryEnabled" type="checkbox" class="bbs-checkbox" />
@@ -1465,8 +1465,8 @@ function exportPublicApiDocument() {
         <Collapsible title="召回参数" :open="false">
           <div class="bbs-vec-recall" :class="{ 'is-disabled': !apiSettings.vector.enabled }">
             <p class="bbs-field-hint">
-              向量与 BM25 分别召回摘要，去重并按 RRF 排名后送入 rerank。
-              先选原文，再从 BM25 自身排名跳过已选条目、顺延补摘要，最后用达标的向量摘要补位；合计不超过「注入总数」。
+              向量按语义取候选，本地混合按 BM25 分词、人物与别名、事件、概念和伏笔取候选。RRF 按两路名次去重融合，再送入重排。
+              先选原文，再按本地混合榜、RRF 榜、向量榜的顺序补摘要，合计不超过「注入总数」。
             </p>
 
             <p class="bbs-field-hint">
@@ -1498,36 +1498,36 @@ function exportPublicApiDocument() {
               :disabled="!apiSettings.vector.enabled"
             />
           </label>
-          <p class="bbs-field-hint">按 embedding 相似度取前 N 条。BM25 关闭时沿用原来的候选重排路线。</p>
+          <p class="bbs-field-hint">按 embedding 相似度取前 N 条。本地混合关闭时沿用原来的候选重排路线。</p>
 
           <label class="bbs-num-row">
-            <span class="bbs-field-label">BM25 候选数</span>
+            <span class="bbs-field-label">本地混合候选数</span>
             <input v-model.number="apiSettings.vector.recall.bm25Candidates" class="bbs-input bbs-num" type="number" min="0" max="200" step="1" :disabled="!apiSettings.vector.enabled" />
           </label>
-          <p class="bbs-field-hint">0 = 关闭。仅检索当前聊天的有效摘要；本地分词，无额外模型请求。候选数大于摘要额度时，升原文后才能继续顺延补位。暂不含继承旧档和知识库。</p>
+          <p class="bbs-field-hint">沿用原 BM25 候选数，设为 0 关闭本地路。只查当前聊天的有效摘要，不额外调用模型。旧摘要仍可通过分词、人物别名和已有事件关联命中。</p>
           <label class="bbs-num-row">
             <span class="bbs-field-label">融合后重排候选上限</span>
             <input v-model.number="apiSettings.vector.recall.fusionCandidates" class="bbs-input bbs-num" type="number" min="0" max="200" step="1" :disabled="!apiSettings.vector.enabled || apiSettings.vector.recall.bm25Candidates <= 0" />
           </label>
-          <p class="bbs-field-hint">两路去重、RRF 后最多送多少条原文给 rerank；0 = 不重排。未进入重排的 BM25 候选仍可按自身排名补摘要。</p>
+          <p class="bbs-field-hint">RRF 榜取前 N 条送入重排，重点问题的邻楼可额外加入。0 表示不重排，候选仍可按各榜补摘要。</p>
           <label class="bbs-num-row">
-            <span class="bbs-field-label">最大 BM25 摘要数</span>
+            <span class="bbs-field-label">最大本地混合摘要数</span>
             <input v-model.number="apiSettings.vector.recall.bm25Count" class="bbs-input bbs-num" type="number" min="0" max="200" step="1" :disabled="!apiSettings.vector.enabled || apiSettings.vector.recall.bm25Candidates <= 0" />
           </label>
-          <p class="bbs-field-hint">BM25 摘要在注入总数内的最大名额；已升原文的不占此额度，空位依次交给 RRF、向量摘要。0 = 不保留独立 BM25 摘要名额。</p>
+          <p class="bbs-field-hint">已升原文的条目不占此额度。设为 0 时本地候选仍参与融合，不单独保留摘要名额。</p>
           <label class="bbs-num-row">
             <span class="bbs-field-label">最大 RRF 摘要数</span>
             <input v-model.number="apiSettings.vector.recall.rrfCount" class="bbs-input bbs-num" type="number" min="0" max="200" step="1" :disabled="!apiSettings.vector.enabled || apiSettings.vector.recall.bm25Candidates <= 0" />
           </label>
-          <p class="bbs-field-hint">0 = 关闭。原文、BM25 摘要选完后，从完整 RRF 榜跳过重复项，顺延取前 K 条摘要；不要求 embedding 或 rerank 达标，不受重排候选上限截断。优先于向量摘要，四档共享注入总数，空位交给向量。</p>
+          <p class="bbs-field-hint">从完整融合榜跳过已选条目补摘要，不受重排上限和向量阈值限制。0 只关闭 RRF 摘要补位，不影响两路融合。</p>
 
-          <label class="bbs-num-row"><span class="bbs-field-label">RRF 人物／事件优先</span><input v-model="apiSettings.vector.recall.rrfContextEnabled" type="checkbox" /></label>
-          <p class="bbs-field-hint">仅影响 RRF 摘要名额。优先在场人物、公开或高相关例外；不足从其他摘要补位。rerank、BM25、向量摘要继续用原榜。旧摘要无标签时可补位。</p>
-          <label class="bbs-num-row"><span class="bbs-field-label">非在场摘要高相关阈值</span><input v-model.number="apiSettings.vector.recall.rrfOtherEmbeddingThreshold" class="bbs-input bbs-num" type="number" min="0" max="1" step="0.01" /></label>
-          <label class="bbs-num-row"><span class="bbs-field-label">BM25 例外前 N 名</span><input v-model.number="apiSettings.vector.recall.rrfBm25Exemption" class="bbs-input bbs-num" type="number" min="0" max="200" step="1" /></label>
-          <p class="bbs-field-hint">非在场且未公开的摘要，向量分达到上方阈值，或位于 BM25 前 N 名，也进入优先候选。N 为 0 时关闭 BM25 例外。</p>
-          <label class="bbs-num-row"><span class="bbs-field-label">事项关联加分比例</span><input v-model.number="apiSettings.vector.recall.rrfAssociationBoost" class="bbs-input bbs-num" type="number" min="0" max="0.5" step="0.05" /></label>
-          <p class="bbs-field-hint">例如 0.15 = RRF 排序分增加15%；匹配多个事件也只加一次。0 关闭加分。原始 RRF、Embedding 和 rerank 分数保持不变。</p>
+          <label class="bbs-num-row"><span class="bbs-field-label">当前人物／事件优先</span><input v-model="apiSettings.vector.recall.rrfContextEnabled" :disabled="!apiSettings.vector.enabled || apiSettings.vector.recall.bm25Candidates <= 0" type="checkbox" /></label>
+          <p class="bbs-field-hint">开启后，当前在场人物和关联事件可为本地候选加分。关闭后仍匹配查询中明确出现的人物和事件。下方两个例外仅影响 RRF 摘要补位。</p>
+          <label class="bbs-num-row"><span class="bbs-field-label">非在场摘要高相关阈值</span><input v-model.number="apiSettings.vector.recall.rrfOtherEmbeddingThreshold" :disabled="!apiSettings.vector.enabled || apiSettings.vector.recall.bm25Candidates <= 0 || !apiSettings.vector.recall.rrfContextEnabled || apiSettings.vector.recall.rrfCount <= 0" class="bbs-input bbs-num" type="number" min="0" max="1" step="0.01" /></label>
+          <label class="bbs-num-row"><span class="bbs-field-label">本地混合例外前 N 名</span><input v-model.number="apiSettings.vector.recall.rrfBm25Exemption" :disabled="!apiSettings.vector.enabled || apiSettings.vector.recall.bm25Candidates <= 0 || !apiSettings.vector.recall.rrfContextEnabled || apiSettings.vector.recall.rrfCount <= 0" class="bbs-input bbs-num" type="number" min="0" max="200" step="1" /></label>
+          <p class="bbs-field-hint">非在场且未公开的摘要，向量分达到上方阈值，或位于本地混合前 N 名，也进入优先候选。N 为 0 时关闭本地混合例外。</p>
+          <label class="bbs-num-row"><span class="bbs-field-label">本地事件关联权重</span><input v-model.number="apiSettings.vector.recall.rrfAssociationBoost" :disabled="!apiSettings.vector.enabled || apiSettings.vector.recall.bm25Candidates <= 0 || !apiSettings.vector.recall.rrfContextEnabled" class="bbs-input bbs-num" type="number" min="0" max="0.5" step="0.05" /></label>
+          <p class="bbs-field-hint">只影响当前事件的关联加分。多个事件重叠时取最高一项。设为 0 仍可按查询中的事件名检索。</p>
 
           <label class="bbs-num-row">
             <span class="bbs-field-label">Embedding 阈值</span>
@@ -1541,7 +1541,7 @@ function exportPublicApiDocument() {
               :disabled="!apiSettings.vector.enabled"
             />
           </label>
-          <p class="bbs-field-hint">向量摘要的准入门槛(0~1)，不限制独立 BM25、RRF 摘要，也不阻止候选通过 rerank 升原文。</p>
+          <p class="bbs-field-hint">向量摘要的准入门槛(0~1)，不限制独立本地混合、RRF 摘要，也不阻止候选通过 rerank 升原文。</p>
 
           <label class="bbs-num-row">
             <span class="bbs-field-label">Rerank 阈值</span>
@@ -1579,8 +1579,8 @@ function exportPublicApiDocument() {
               :disabled="!apiSettings.vector.enabled"
             />
           </label>
-          <p class="bbs-field-hint">原文 + BM25 摘要 + RRF 摘要 + 向量摘要的合计上限；不足不强行填满。按上述顺序分配，向量补余量。知识库继续使用独立额度。</p>
-          <p class="bbs-field-hint">重排失败沿用原生向量回退：余弦分仍可能满足原文阈值；BM25 独有命中只补摘要，不用 BM25/RRF 分数升原文。</p>
+          <p class="bbs-field-hint">原文 + 本地混合摘要 + RRF 摘要 + 向量摘要的合计上限；不足不强行填满。按上述顺序分配，向量补余量。知识库继续使用独立额度。</p>
+          <p class="bbs-field-hint">重排失败沿用原生向量回退：余弦分仍可能满足原文阈值；本地混合独有命中只补摘要，不用本地混合/RRF 分数升原文。</p>
 
           <label class="bbs-num-row">
             <span class="bbs-field-label">起召 AI 楼数</span>
@@ -1670,7 +1670,7 @@ function exportPublicApiDocument() {
 
             <details v-if="recallDebug.detail"><summary>错误详情</summary><pre>{{ recallDebug.detail }}</pre></details>
 
-            <!-- 四阶段各自可折叠,默认收起;标题带计数 -->
+            <!-- 各阶段独立展开，保留本次实际检索名次 -->
             <Collapsible :title="`1 · 查询重写 · ${recallDebug.queries.length} Q`" :open="false">
               <p v-if="recallDebug.intent" class="bbs-dbg-intent">
                 <span class="bbs-dbg-tag">INTENT</span><span class="bbs-dbg-intent-text">{{ recallDebug.intent }}</span>
@@ -1683,10 +1683,11 @@ function exportPublicApiDocument() {
               <p v-else class="bbs-dbg-empty">无</p>
             </Collapsible>
 
-            <Collapsible :title="`2 · Embedding 检索 · ${recallDebug.embedding.length} 条`" :open="false">
+            <Collapsible :title="`2 · 向量候选 · ${recallDebug.embedding.length} 条`" :open="false">
               <ul v-if="recallDebug.embedding.length" class="bbs-dbg-cards">
                 <li v-for="(h, i) in recallDebug.embedding" :key="i" class="bbs-dbg-card">
                   <div class="bbs-dbg-card-top">
+                    <span>第 {{ i + 1 }} 名</span>
                     <span class="bbs-dbg-src" :title="`来源 ${qLabel(h.queryIndex)}`">{{ qLabel(h.queryIndex) }}</span>
                     <span class="bbs-dbg-from" :class="{ 'is-bundle': h.source === '旧档' }">{{ h.source }}</span>
                     <span v-if="h.storyTime" class="bbs-dbg-when">【{{ h.storyTime }}】</span>
@@ -1699,15 +1700,29 @@ function exportPublicApiDocument() {
               <p v-else class="bbs-dbg-empty">无</p>
             </Collapsible>
 
-            <Collapsible :title="`3 · BM25 候选 · ${recallDebug.bm25.length} 条`" :open="false">
+            <Collapsible :title="`3 · 本地混合候选 · ${recallDebug.bm25.length} 条`" :open="false">
               <p class="bbs-field-hint">{{ recallDebug.bm25Status }}</p>
-              <ul class="bbs-dbg-cards"><li v-for="h in recallDebug.bm25" :key="h.leafId" class="bbs-dbg-card">
-                <span class="bbs-dbg-num">{{ h.score.toFixed(3) }}</span><p class="bbs-dbg-prev">{{ h.preview }}</p>
+              <ul class="bbs-dbg-cards"><li v-for="(h, i) in recallDebug.bm25" :key="h.leafId" class="bbs-dbg-card">
+                <div class="bbs-dbg-card-top">
+                  <span>第 {{ i + 1 }} 名</span><span class="bbs-dbg-from">{{ h.source }}</span>
+                  <span class="bbs-dbg-num">本地 {{ h.score.toFixed(3) }}</span>
+                </div>
+                <div v-if="h.reasons.length" class="bbs-dbg-reasons">{{ h.reasons.join(' · ') }}</div>
+                <p class="bbs-dbg-prev">{{ h.preview }}</p>
               </li></ul>
             </Collapsible>
-            <Collapsible :title="`4 · 送入重排 · ${recallDebug.fusion.length} 条`" :open="false">
+            <Collapsible :title="`4 · 融合后送入重排 · ${recallDebug.fusion.length} 条`" :open="false">
               <ul class="bbs-dbg-cards"><li v-for="(h, i) in recallDebug.fusion" :key="i" class="bbs-dbg-card">
-                <span>{{ h.route }}</span><span v-if="h.score !== null" class="bbs-dbg-num">RRF {{ h.score.toFixed(5) }}</span><span v-else-if="h.route === '向量'" class="bbs-dbg-num">原生向量排序</span>
+                <div v-if="h.score !== null" class="bbs-dbg-card-top">
+                  <span>第 {{ i + 1 }} 名</span><span class="bbs-dbg-from">{{ h.source }}</span>
+                  <span class="bbs-dbg-num">RRF {{ h.score.toFixed(5) }}</span>
+                </div>
+                <div v-if="h.score !== null" class="bbs-dbg-reasons">
+                  <span v-if="h.vectorRank">向量第 {{ h.vectorRank }} 名</span>
+                  <span v-if="h.vectorRank && h.localRank"> · </span>
+                  <span v-if="h.localRank">本地第 {{ h.localRank }} 名</span>
+                </div>
+                <div v-else>{{ h.route === '向量' ? h.source + ' · 仅向量排序' : h.route }}</div>
                 <p class="bbs-dbg-prev">{{ h.preview }}</p>
               </li></ul>
             </Collapsible>
@@ -1715,7 +1730,7 @@ function exportPublicApiDocument() {
               <ul v-if="recallDebug.rerank.length" class="bbs-dbg-cards">
                 <li v-for="(h, i) in recallDebug.rerank" :key="i" class="bbs-dbg-card" :class="{ 'is-dropped': h.tier === 'drop' }">
                   <div class="bbs-dbg-card-top">
-                    <span class="bbs-dbg-tier" :class="`is-${h.tier}`">{{ TIER_LABEL[h.tier] }}</span>
+                    <span class="bbs-dbg-tier" :class="`is-${h.tier}`">{{ TIER_LABEL[h.tier] }}{{ h.selectedBy ? ' · ' + h.selectedBy : '' }}</span>
                     <span class="bbs-dbg-from" :class="{ 'is-bundle': h.source === '旧档' }">{{ h.source }}</span>
                     <span v-if="h.storyTime" class="bbs-dbg-when">【{{ h.storyTime }}】</span>
                     <span class="bbs-dbg-num">{{ h.rerankScore === null ? '未重排补位' : `${h.rerankFallback ? '向量回退 ' : ''}${h.rerankScore.toFixed(3)}` }}</span>
@@ -1727,9 +1742,9 @@ function exportPublicApiDocument() {
               <p v-else class="bbs-dbg-empty">无(rerank 未执行或无候选)</p>
             </Collapsible>
 
-            <Collapsible title="RRF 人物／事件选择" :open="false">
+            <Collapsible v-if="recallDebug.contextRanked?.length" title="RRF 摘要补位顺序" :open="false">
               <p v-if="recallDebug.context" class="bbs-field-hint">当前人物：{{ recallDebug.context.participants.join('、') || '未确定' }}；相关事件：{{ recallDebug.context.eventIds.join('、') || '无' }}</p>
-              <ul class="bbs-dbg-cards"><li v-for="h in recallDebug.contextRanked" :key="h.leafId" class="bbs-dbg-card"><div>{{ h.reason }} · {{ h.raw.toFixed(5) }} → {{ h.score.toFixed(5) }}</div><p class="bbs-dbg-prev">{{ h.preview }}</p></li></ul>
+              <ul class="bbs-dbg-cards"><li v-for="(h, i) in recallDebug.contextRanked" :key="i" class="bbs-dbg-card"><div>第 {{ i + 1 }} 名 · {{ h.source }} · {{ h.reason }} · {{ h.score.toFixed(5) }}</div><p class="bbs-dbg-prev">{{ h.preview }}</p></li></ul>
             </Collapsible>
             <Collapsible title="6 · 最终注入" :open="false">
               <pre v-if="recallDebug.injectedText" class="bbs-dbg-pre">{{ recallDebug.injectedText }}</pre>
@@ -3119,8 +3134,15 @@ function exportPublicApiDocument() {
 .bbs-dbg-card.is-dropped {
   opacity: 0.55;
 }
+.bbs-dbg-reasons {
+  font-size: 12px;
+  color: var(--bbs-accent);
+  overflow-wrap: anywhere;
+  margin-bottom: 4px;
+}
 .bbs-dbg-card-top {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   margin-bottom: 6px;

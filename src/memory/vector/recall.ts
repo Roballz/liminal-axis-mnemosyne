@@ -1,6 +1,7 @@
+import { personNames } from './local-signals';
 import { prioritizeRrf } from './contextRecall';
 import { abortable } from './abort';
-import { type RecallContext } from '../contextTags';
+import { type RecallContext, type SummaryTags } from '../contextTags';
 import { memory } from '../store';
 import { dailyInstalled, syncDaily, canonicalLeaves, recallHostVersion, currentEventHints } from '@/mnemosyne/bridge';
 import { activeLibrary } from '@/mnemosyne/db';
@@ -25,7 +26,7 @@ import { getContext, type STMessage } from '@/st/context';
 import { apiSettings, engineActiveHere } from '@/api/settings';
 import type { VecHit } from '@/api/baibaoku';
 import { vecSearch } from './store';
-import { getLeaf, leafValid } from '../apply';
+import { deriveMemory, getLeaf, leafValid } from '../apply';
 import { MEMORY_BRIEFING_NOTE, MEMORY_BRIEFING_END } from '../prompts';
 import { embedTexts, encodeFloat32Base64, rerankDocuments } from './embed';
 import { recallInputChat, rewriteQuery } from './rewrite';
@@ -393,7 +394,16 @@ async function executeVectorRecall(signal: AbortSignal): Promise<void> {
   }
   // 使用实际召回依赖的指纹，既允许同轮重 roll，又拒绝来源/权限/候选变化后的旧文本。
   // 只保存摘要指纹，避免把百万字正文或设置中的密钥重复写入 localStorage。
-  const cacheKey = sourceKey && knowledgeStoreReady && (!dailyInstalled() || canonicalView) ? `hybrid-v7|${await digest([
+  // A swipe can leave the answer being replaced at the end of the live chat.
+  // Its aliases and new characters must not affect this turn or its cache.
+  const tailChangesPeople = ctx.chat.slice(chat.length).some(message => {
+    const delta = getLeaf(message)?.delta;
+    return delta?.npcs || delta?.protagonist?.aliases;
+  });
+  const roster = tailChangesPeople ? deriveMemory(chat) : memory;
+  const people = [{ name: ctx.name1 ?? '', aliases: roster.protagonist.aliases }, ...roster.npcs]
+    .filter(p => p.name).map(p => ({ name: p.name, aliases: p.aliases ? [...p.aliases] : undefined }));
+  const cacheKey = sourceKey && knowledgeStoreReady && (!dailyInstalled() || canonicalView) ? `hybrid-v8|${await digest([
     database, scopes, sourceKey, settingsAtStart, fingerprint, summaryWanted, leafVersion,
     canonicalView ? [canonicalLib!.db.name, canonicalView.branch.story, canonicalView.branch.id,
       canonicalPolicy] : null,
@@ -408,7 +418,7 @@ async function executeVectorRecall(signal: AbortSignal): Promise<void> {
     }),
     // Every plan input is already included in the exact leaf/delta snapshot
     // above. Replaying the entire chat just to hash its derived plans is redundant.
-    ctx.name1, ctx.name2, memory.summaries, now, eventCards, cfg.rrfContextEnabled ? currentEventHints() : null,
+    ctx.name1, ctx.name2, people, memory.summaries, now, eventCards, cfg.rrfContextEnabled ? currentEventHints() : null,
   ])}` : null;
   if (!stillCurrent()) return;
   const cached = cacheKey ? loadRecallCache() : null;
@@ -458,6 +468,23 @@ async function executeVectorRecall(signal: AbortSignal): Promise<void> {
   let knowledgeFailed = !knowledgeStoreReady;
   knowledgeDebug.hits = [];
   const exclude = [...excluded], selfScope = currentChatScope();
+  const canonicalById = new Map(canonicalAtStart.map(l => [l.leafId, l]));
+  const memberEvents = new Map<string, string[]>();
+  const safeEvents = eventCards.filter(card => !card.blocked && !card.needsReview);
+  for (const card of safeEvents) {
+    for (const member of card.members) {
+      const ids = memberEvents.get(member.memory) ?? [];
+      ids.push(card.chain.id); memberEvents.set(member.memory, ids);
+    }
+  }
+  const daily = dailyInstalled();
+  function tagsFor(id: string, floor: number | null): SummaryTags {
+    const leaf = daily ? undefined : getLeaf(chat[floor ?? -1]);
+    const tags = daily ? canonicalById.get(id)?.tags : leaf?.id === id ? leaf.tags : undefined;
+    return { ...(tags ?? { version: 1 as const }), planIds: [], eventIds: daily ? memberEvents.get(id) ?? [] : tags?.eventIds ?? [] };
+  }
+  const tagHit = <T extends HybridHit>(hit: T): T => hit.scope === selfScope
+    ? { ...hit, tags: tagsFor(hit.leafId, localById.get(hit.leafId)?.msgIndex ?? null) } : hit;
   const lexicalWanted = summaryWanted && cfg.bm25Candidates > 0 && !!selfScope;
   const vectorWanted = summaryReady && cfg.rerankCandidates > 0;
   const focus = focusQueryIndex !== undefined && selfScope && cfg.finalRecallCount > 0 && cfg.fullTextCount > 0 &&
@@ -470,8 +497,15 @@ async function executeVectorRecall(signal: AbortSignal): Promise<void> {
     lexicalWanted ? (async () => {
       const user = [...chat].reverse().find(m => m.is_user && !m.extra?.bbs_omit);
       return searchBm25({ database, scope: selfScope!,
-        get documents() { return leaves.map(l => ({ id: l.leafId, text: l.document })); },
-        queries: [user ? cleanBody(user.mes) : '', ...queries], exclude, topK: cfg.bm25Candidates }, signal, canonicalView ? leafVersion : undefined);
+        get documents() {
+          return leaves.map(l => {
+            const { participants, mentioned, concepts, hooks, eventIds } = tagsFor(l.leafId, l.msgIndex);
+            return { id: l.leafId, text: l.document, tags: { participants, mentioned, concepts, hooks, eventIds } };
+          });
+        },
+        local: { people, events: safeEvents.map(c => ({ id: c.chain.id, title: c.meta.title })),
+          context: cfg.rrfContextEnabled ? context : undefined, eventWeight: cfg.rrfAssociationBoost },
+        queries: [user ? cleanBody(user.mes) : '', ...queries], exclude, topK: cfg.bm25Candidates }, signal, canonicalView ? leafVersion + JSON.stringify([...memberEvents]) : undefined);
     })() : Promise.resolve(undefined),
     vectorWanted ? vecSearch(database, scopes, queryVectors, {
       topK: Math.max(1, cfg.rerankCandidates), excludeLeafIds: exclude, signal, focus,
@@ -495,6 +529,7 @@ async function executeVectorRecall(signal: AbortSignal): Promise<void> {
   let tiers = new Map<string, InjectedTier>();
   let neighbors: FocusNeighbor[] = [];
   let bm25Failed = false;
+  const source = (hit: HybridHit) => sourceLabel(hit, selfScope);
   try {
     // 2) 后端检索:多路在范围内纯按 embedding 得分取前 rerankCandidates(后端 max 融合,不套阈值),排除窗口内叶子
     let bm25Results: HybridHit[] = [];
@@ -504,14 +539,14 @@ async function executeVectorRecall(signal: AbortSignal): Promise<void> {
         const lexical = lexicalResult.value!;
         bm25Results = lexical.hits.flatMap(hit => {
           const leaf = localById.get(hit.id);
-          return leaf ? [{ ...leaf, scope: selfScope!, similarity: null, queryIndex: -1, bm25Score: hit.score }] : [];
+          return leaf ? [{ ...leaf, scope: selfScope!, similarity: null, queryIndex: -1, bm25Score: hit.score, localReasons: hit.reasons }] : [];
         });
-        setRecallBm25(bm25Results, lexical.persistent ? 'BM25 完成' : 'BM25 内存检索');
+        setRecallBm25(bm25Results, lexical.persistent ? '本地混合完成' : '本地内存检索', source);
       } catch (error) {
         signal.throwIfAborted();
         bm25Failed = true;
-        setRecallBm25([], 'BM25 失败');
-        failSummary('BM25 检索失败', error);
+        setRecallBm25([], '本地混合失败', source);
+        failSummary('本地检索失败', error);
       }
     }
     if (!stillCurrent()) return;
@@ -549,26 +584,6 @@ async function executeVectorRecall(signal: AbortSignal): Promise<void> {
     // 3) rerank(用 INTENT/重写 query;渠道未配 → 降级:用 embedding 序,score 复用 similarity)
     if (!stillCurrent()) return;
     const hybridEnabled = cfg.bm25Candidates > 0;
-    const safeEvents = eventCards.filter(c => !c.blocked && !c.needsReview);
-    const canonicalById = new Map(canonicalAtStart.map(l => [l.leafId, l]));
-    const memberEvents = new Map<string, string[]>();
-    for (const card of safeEvents) for (const member of card.members) {
-      const ids = memberEvents.get(member.memory) ?? [];
-      ids.push(card.chain.id);
-      memberEvents.set(member.memory, ids);
-    }
-    const tagHit = <T extends HybridHit>(hit: T): T => {
-      if (hit.scope !== selfScope) return hit;
-      const canonical = dailyInstalled() ? canonicalById.get(hit.leafId) : undefined;
-      const local = localById.get(hit.leafId);
-      const leaf = !dailyInstalled() && local ? getLeaf(chat[local.msgIndex]) : undefined;
-      const tags = canonical?.tags ?? (leaf?.id === hit.leafId ? leaf.tags : undefined);
-      const eventIds = memberEvents.get(hit.leafId) ?? [];
-      return { ...hit, tags: { ...(tags ?? { version: 1 }),
-        planIds: [],
-        eventIds: dailyInstalled() ? eventIds : [...new Set([...(tags?.eventIds ?? []), ...eventIds])],
-      } };
-    };
     results = results.map(tagHit);
     bm25Results = bm25Results.map(tagHit);
     // 摘要补位使用完整融合榜，不被送入 rerank 的候选上限截断。
@@ -586,15 +601,15 @@ async function executeVectorRecall(signal: AbortSignal): Promise<void> {
         candidates = candidates.concat(extra);
       }
     }
-    setRecallFusion(candidates);
+    setRecallFusion(candidates, source);
     if (candidates.length) setRecallStatus('进行中…重排');
     ranked = candidates.length ? await rerankCandidates(rerankQuery, candidates, signal,
       reason => { failSummary('rerank 失败', reason); }) : [];
     if (!stillCurrent()) return;
 
     // 4) 分档 + 上限(now = 故事内最新时间,作相对时间参照点,对齐历史摘要注入)
-    const contextRanked = prioritizeRrf(fused, bm25Results, context, cfg);
-    setRecallContext(context, contextRanked);
+    const contextRanked = prioritizeRrf(fused, bm25Results, context, cfg, lexicalWanted && !bm25Failed, personNames(people).resolve);
+    setRecallContext(context, contextRanked, source);
     selected = selectRecall(ranked, bm25Results, hybridEnabled ? results : ranked, cfg, contextRanked);
     ({ text: summaryText, tiers } = buildRecallText(selected, selfScope, now, neighbors));
     if (canonicalView) {
@@ -645,7 +660,7 @@ async function executeVectorRecall(signal: AbortSignal): Promise<void> {
   for (const { hit } of neighbors) {
     if (tiers.get(hit.leafId) === 'neighbor' && !debugKeys.has(candidateKey(hit))) debugHits.push({ ...hit, rerankScore: null });
   }
-  recordRerankDebug(debugHits, tiers, selfScope);
+  recordRerankDebug(debugHits, tiers, selfScope, selected);
   fn(RECALL_INJECT_KEY, text, IN_CHAT, recallInjectionDepth(), false, ROLE_SYSTEM, null);
   setRecallInjected(text);
   const failed = degraded.length > 0 || knowledgeFailed;
@@ -697,7 +712,10 @@ function recordRerankDebug(
   ranked: RankedHit[],
   tiers: Map<string, InjectedTier>,
   selfScope: string | null,
+  selected: ReturnType<typeof selectRecall>,
 ): void {
+  const labels = { full: '原文', bm25: '本地混合', rrf: 'RRF', vector: '向量' };
+  const selection = new Map(selected.map(({ hit, route }) => [candidateKey(hit), labels[route]]));
   const seen = new Set<string>();
   const hits: RecallDebugRerankHit[] = [];
   for (const h of ranked) {
@@ -709,6 +727,7 @@ function recordRerankDebug(
       rerankFallback: h.rerankFallback,
       similarity: h.similarity,
       tier: tiers.get(h.leafId) ?? 'drop',
+      selectedBy: tiers.get(h.leafId) === 'brief' ? selection.get(candidateKey(h)) : undefined,
       source: sourceLabel(h, selfScope),
       storyTime: compactTimeLabel((h.storyTime || '').trim()),
       preview: previewOf(h.document),

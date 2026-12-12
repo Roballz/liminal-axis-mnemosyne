@@ -29,7 +29,7 @@ beforeEach(async () => {
   settings.apiSettings.vector.enabled = true;
   settings.apiSettings.vector.knowledge = { enabled: true, count: 1, threshold: 0.8, maxChars: 2000 };
   Object.assign(settings.apiSettings.vector.embedding, { url: 'https://example.test', model: 'test' });
-  Object.assign(settings.apiSettings.vector.recall, { minAiFloors: 0, finalRecallCount: 1, fullTextCount: 0, embeddingThreshold: 0.8 });
+  Object.assign(settings.apiSettings.vector.recall, { minAiFloors: 0, bm25Candidates: 0, finalRecallCount: 1, fullTextCount: 0, embeddingThreshold: 0.8 });
   vi.spyOn(settings, 'engineActiveHere').mockReturnValue(true);
   vi.spyOn(scope, 'currentVectorDb').mockImplementation(() => database);
   vi.spyOn(scope, 'currentChatId').mockImplementation(() => chatId);
@@ -159,7 +159,7 @@ it.each(['BM25', 'rerank'] as const)('%s 失败且摘要无可用结果时不误
     vi.mocked(store.vecSearch).mockResolvedValueOnce({ results: [] });
   } else vi.mocked(embed.rerankDocuments).mockRejectedValueOnce(new Error('rerank unavailable'));
   await runVectorRecall();
-  expect(recallDebug.summaryStatus).toContain(stage);
+  expect(recallDebug.summaryStatus).toContain(stage === 'BM25' ? '本地' : stage);
   expect(recallDebug.summaryStatus).toContain('失败');
   expect(recallDebug.knowledgeStatus).toBe('已注入');
   expect(finalText()).toContain('BB设定'); expect(finalText()).not.toContain('旧剧情摘要');

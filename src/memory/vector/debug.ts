@@ -28,6 +28,7 @@ export interface RecallDebugRerankHit {
   leafId: string;
   rerankScore: number | null;
   rerankFallback?: boolean;
+  selectedBy?: string;
   similarity: number | null;
   /** 分档:full=发全文,brief=发摘要,neighbor=随附邻楼摘要,drop=两档都不达标被丢弃 */
   tier: 'full' | 'brief' | 'neighbor' | 'drop';
@@ -39,7 +40,7 @@ export interface RecallDebugRerankHit {
 
 export interface RecallDebug {
   context?: RecallContext;
-  contextRanked?: { leafId: string; reason: string; raw: number; score: number; preview: string }[];
+  contextRanked?: { leafId: string; source: string; reason: string; raw: number; score: number; preview: string }[];
   /** 记录时刻(Date.now);0 = 尚无记录 */
   at: number;
   /** 状态文案:'召回完成' | '进行中…' | '未召回:…' | '失败:…' */
@@ -54,16 +55,16 @@ export interface RecallDebug {
   queries: string[];
   focusQueryIndex?: number;
   embedding: RecallDebugEmbedHit[];
-  bm25: { leafId: string; score: number; preview: string }[];
+  bm25: { leafId: string; source: string; score: number; reasons: string[]; preview: string }[];
   bm25Status: string;
-  fusion: { leafId: string; score: number | null; route: string; preview: string }[];
+  fusion: { leafId: string; source: string; vectorRank?: number; localRank?: number; score: number | null; route: string; preview: string }[];
   rerank: RecallDebugRerankHit[];
   /** 最终注入主对话的文本(空 = 本回合未注入) */
   injectedText: string;
 }
 
 function empty(): RecallDebug {
-  return { focusQueryIndex: undefined, context: undefined, contextRanked: [], at: 0, status: '', summaryStatus: '', knowledgeStatus: '', detail: '', intent: '', queries: [], embedding: [], bm25: [], bm25Status: 'BM25 未启用', fusion: [], rerank: [], injectedText: '' };
+  return { focusQueryIndex: undefined, context: undefined, contextRanked: [], at: 0, status: '', summaryStatus: '', knowledgeStatus: '', detail: '', intent: '', queries: [], embedding: [], bm25: [], bm25Status: '本地混合未启用', fusion: [], rerank: [], injectedText: '' };
 }
 
 /** 全局召回调试快照。UI 直接订阅;recall.ts 在各阶段写入。 */
@@ -100,13 +101,13 @@ export function setRecallRerank(hits: RecallDebugRerankHit[]): void {
   recallDebug.rerank = hits;
 }
 
-export function setRecallBm25(hits: HybridHit[], status: string): void {
-  recallDebug.bm25 = hits.map(h => ({ leafId: h.leafId, score: h.bm25Score!, preview: previewOf(h.document) }));
+export function setRecallBm25(hits: HybridHit[], status: string, source: (hit: HybridHit) => string): void {
+  recallDebug.bm25 = hits.map(h => ({ leafId: h.leafId, source: source(h), reasons: h.localReasons ?? [], score: h.bm25Score!, preview: previewOf(h.document) }));
   recallDebug.bm25Status = status;
 }
-export function setRecallFusion(hits: HybridHit[]): void {
-  recallDebug.fusion = hits.map(h => ({ leafId: h.leafId, score: h.rrfScore ?? null,
-    route: h.neighborOfFloor !== undefined ? `#${h.msgIndex}（#${h.neighborOfFloor} 邻楼）` : h.similarity !== null ? (h.bm25Score !== undefined ? '向量 + BM25' : '向量') : 'BM25', preview: previewOf(h.document) }));
+export function setRecallFusion(hits: HybridHit[], source: (hit: HybridHit) => string): void {
+  recallDebug.fusion = hits.map(h => ({ leafId: h.leafId, source: source(h), vectorRank: h.vectorRank, localRank: h.localRank, score: h.rrfScore ?? null,
+    route: h.neighborOfFloor !== undefined ? `#${h.msgIndex}（#${h.neighborOfFloor} 邻楼）` : h.similarity !== null ? (h.bm25Score !== undefined ? '向量 + 本地混合' : '向量') : '本地混合', preview: previewOf(h.document) }));
 }
 
 export function setRecallInjected(text: string): void {
@@ -123,8 +124,8 @@ export function restoreRecallDebug(snap: RecallDebug): void {
   Object.assign(recallDebug, empty(), snap);
 }
 
-export function setRecallContext(context: RecallContext | undefined, hits: ContextHit[]) {
+export function setRecallContext(context: RecallContext | undefined, hits: ContextHit[], source: (hit: HybridHit) => string) {
   recallDebug.context = context;
-  recallDebug.contextRanked = hits.map(h => ({ leafId: h.leafId, reason: h.contextReason,
+  recallDebug.contextRanked = hits.map(h => ({ leafId: h.leafId, source: source(h), reason: h.contextReason,
     raw: h.rrfScore ?? 0, score: h.contextScore, preview: previewOf(h.document) }));
 }

@@ -28,7 +28,7 @@ import { apiSettings } from '@/api/settings';
 import { resolveKeepStart } from '@/memory/engine';
 import { clearRecallInjection } from '@/memory/vector/recall';
 import { refreshInjection } from '@/memory/inject';
-import { activeLibrary, libraryActivationGeneration, ACTIVE_KEY } from './db';
+import { activeLibrary, libraryActivationGeneration, libraryWriteStamp, ACTIVE_KEY } from './db';
 import {
     capture,
     synchronize,
@@ -188,7 +188,7 @@ export function hostVersion(): string {
             liveBodies[i] = saved = { text: message.mes, token: ++nextBodyToken };
         return hostMessageVersion(message, saved.token);
     });
-    return hostVersions.read([hostScope(), messages, memory.summaries, replyFinality.revision]);
+    return hostVersions.readHost(hostScope(), messages, memory.summaries, replyFinality.revision);
 }
 // Request-local guards only need equality. Keep the existing exact host evidence
 // (including the permitted visible-summary transition) out of nested JSON keys.
@@ -763,30 +763,19 @@ async function syncDailyGuarded(isActive: () => boolean, confirmation?: {
                 deletionTables = dailyState.tableRevision;
                 const baseline = await sourceSyncBaseline(lib, observation);
                 check(deletionGuard(), '聊天在归档校验期间改变，待重试');
-                const synchronized: { view?: CapturedView } = {};
+                const synchronized: { view?: CapturedView; stamp?: number } = {};
                 branch = await synchronize(lib, observation, { ...baseline, retireHistory: true, isCurrent: deletionGuard },
-                    captured => { synchronized.view = captured; });
+                    (captured, stamp) => { synchronized.view = captured; synchronized.stamp = stamp; });
                 const synchronizedVersion = lib.changes.version;
                 savedHost = host;
                 check(hostGuard(), '归档已保存；界面已变化，请重试当前聊天');
                 ctx.chatMetadata[BINDING_KEY] = { scope, branch: branch.id };
                 ctx.chatMetadata.mnemosyne_archive_v1 = { status: 'saved', scope, branch: branch.id, head: branch.head };
                 await ctx.saveMetadata();
-                // Recheck mutable recovery annotations after host persistence.
-                const savedView = synchronized.view;
-                const refreshed = savedView && lib.changes.version === synchronizedVersion
-                    ? await lib.transaction(['branches', 'memory_views', 'memory_revisions'], 'readonly', async tx => {
-                        const live = await tx.get<Branch>('branches', branch.id);
-                        if (!sameSourceSnapshot(live, savedView.branch)) return;
-                        const selection = await tx.get<MemoryView>('memory_views', live!.view);
-                        if (!sameSourceSnapshot(selection, savedView.selection)) return;
-                        const memories = await Promise.all(Object.values(selection!.selections)
-                            .map(id => tx.get<MemoryRevision>('memory_revisions', id)));
-                        if (!memories.every((memory): memory is MemoryRevision => !!memory)) return;
-                        return { ...savedView, branch: live!, selection: selection!, memories };
-                    }) : undefined;
-                view = refreshed && lib.changes.version === synchronizedVersion
-                    ? refreshed : await capture(lib, branch.id);
+                // Reuse the transaction's exact projection across the host await only if
+                // no writer on any connection changed the library in the meantime.
+                view = synchronized.view && lib.changes.version === synchronizedVersion &&
+                    await libraryWriteStamp(lib) === synchronized.stamp ? synchronized.view : await capture(lib, branch.id);
             }
             for (const [message, edit] of consumedEdits)
                 if (nativeBodyEdits.get(message) === edit) nativeBodyEdits.delete(message);

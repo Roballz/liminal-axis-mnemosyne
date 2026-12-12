@@ -57,3 +57,47 @@ it('delta search matches a full snapshot after edit, removal and insertion; cold
   expect((await index.search({ ...req, documents: [], removed: [] })).hits).toEqual(full.hits);
   await expect(index.search({ ...req, scope: 'other', documents: [], removed: [] })).rejects.toThrow('初始索引');
 });
+
+it('正文无同词时，提及人物、独有别名、伏笔和真实事件仍各自产生候选', async () => {
+  const req: LexicalRequest = { ...request(), documents: [
+    { id: 'past', text: '归还材料', tags: { eventIds: ['E'], mentioned: ['林秋'], hooks: ['缺失的末页'] } },
+    { id: 'other', text: '合上门窗', tags: { eventIds: [], participants: ['陈夏'], concepts: ['收件凭条'] } },
+    { id: 'legacy', text: '林秋看过原件' },
+  ], local: { people: [{ name: '林秋', aliases: ['小秋', '馆长'] }, { name: '陈夏', aliases: ['馆长', 'Ann'] }],
+    events: [{ title: '遗失档案', id: 'E' }] } };
+  const index = new LexicalIndex();
+  const find = async (q: string) => (await index.search({ ...req, queries: [q] })).hits.map(h => h.id);
+  expect(await find('小秋查过什么')).toEqual(expect.arrayContaining(['past', 'legacy']));
+  const debug = (await index.search({ ...req, queries: ['小秋', '缺失的末页', '遗失档案', '收件凭条'] })).hits;
+  expect(debug.find(h => h.id === 'past')?.reasons).toEqual(expect.arrayContaining(['提及 小秋→林秋', '伏笔 缺失的末页', '事件 遗失档案']));
+  expect(debug.find(h => h.id === 'other')?.reasons).toContain('概念 收件凭条');
+  expect(await find('馆长')).toEqual([]);
+  expect(await find('Joanna')).toEqual([]);
+  expect(await find('缺失的末页')).toContain('past');
+  expect(await find('收件凭条')).toContain('other');
+  expect(await find('遗失档案')).toEqual(['past']);
+  req.local!.context = { participants: [], eventIds: ['E'], planIds: [] };
+  expect(await find('无匹配')).toEqual(['past']);
+  req.exclude = ['past'];
+  expect(await find('遗失档案')).toEqual([]);
+  await index.flushPending();
+});
+
+it('单条改标签只写差量，重开和删除后均不残留旧词', async () => {
+  const req = request(), index = new LexicalIndex();
+  req.queries = ['铜章']; req.documents[0].tags = { eventIds: [], hooks: ['铜章'] };
+  await index.search(req); await index.flushPending();
+  const serialize = vi.spyOn(MiniSearch.prototype, 'toJSON');
+  try {
+    const edited = { ...req.documents[0], tags: { eventIds: [], hooks: ['白瓷扣'] } };
+    expect((await index.search({ ...req, documents: [edited], removed: [] })).hits).toEqual([]);
+    await index.flushPending();
+    expect(serialize).not.toHaveBeenCalled();
+    req.documents[0] = edited; req.queries = ['白瓷扣'];
+    const cold = new LexicalIndex();
+    expect((await cold.search(req)).hits.map(h => h.id)).toEqual(['A']);
+    const deleted = await cold.search({ ...req, documents: [], removed: ['A'] });
+    expect(deleted.hits).toEqual([]); await cold.flushPending();
+    expect((await new LexicalIndex().search({ ...req, documents: [req.documents[1]] })).hits).toEqual([]);
+  } finally { serialize.mockRestore(); }
+});

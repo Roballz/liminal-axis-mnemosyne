@@ -6,6 +6,7 @@ import { computed } from 'vue';
 import * as client from '@/api/client';
 import { apiSettings } from '@/api/settings';
 import { checkResummary, engineState, recoverSummaryResponse } from '@/memory/engine';
+import { saveLeafCorrection } from '@/memory/apply';
 import { summaryResponses } from '@/memory/summary-response';
 import { Library, Transaction, activateLibrary, freshLibraryName } from './db';
 import { bindDaily, syncDaily, serializeDailyActivation, invalidateDaily, scheduleDaily, currentMembershipHints, dailyState } from './bridge';
@@ -186,3 +187,32 @@ test('notifications during an automatic save do not schedule another unchanged a
   await serializeDailyActivation(async () => {});
   expect(get).not.toHaveBeenCalled();
 });
+
+test.skipIf(!process.env.MN_COUNT)('profile a single edited summary through host and archive', async () => {
+  const count = Number(process.env.MN_COUNT || 250);
+  ctx.chat = Array.from({length: count}, (_, i) => [
+    { ...ctx.chat[0], mes: '用户合成输入' + i, extra: {} },
+    { ...ctx.chat[1], mes: '合成楼层正文'.repeat(400) + i, extra: {bbs_leaf: {
+      id: 's' + i, text: '合成摘要记录'.repeat(80) + i, delta: {}, v: 1 as const, createdAt: 1 + i, swipe: 0,
+      tags: { version: 1 as const, participants: ['角色甲'], eventIds: [], planIds: [] }}}}
+  ]).flat();
+  recomputeDerived();
+  let hostMs = 0;
+  vi.mocked(ctx.saveChat).mockImplementation(async () => {
+    const start = performance.now(); JSON.stringify(ctx.chat); hostMs += performance.now() - start;
+  });
+  await syncDaily();
+  const samples = [];
+  for (let i = 0; i < 5; i++) {
+    const pos = Math.floor(count / 2) * 2 + 1, leaf = ctx.chat[pos].extra!.bbs_leaf!;
+    hostMs = 0;
+    const start = performance.now();
+    expect(saveLeafCorrection(pos, leaf.id, leaf.text.slice(0, 400) + '修订' + i, leaf.tags)).toBe(true);
+    const edited = performance.now();
+    const view = await syncDaily();
+    const done = performance.now();
+    expect(view.memories.find(m => m.hostId === leaf.id)?.content).toEqual(leaf.text);
+    samples.push({edit: +(edited-start).toFixed(1), host: +hostMs.toFixed(1), archive: +(done-edited-hostMs).toFixed(1), total: +(done-start).toFixed(1)});
+  }
+  process.stdout.write('SINGLE_EDIT_MS ' + JSON.stringify(samples) + String.fromCharCode(10));
+}, 120000);

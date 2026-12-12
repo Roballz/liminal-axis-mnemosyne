@@ -13,9 +13,9 @@ export interface ContextHit extends HybridHit {
   contextScore: number;
 }
 /** Only the independent RRF summary lane uses this list. Raw lists/scores stay intact. */
-export function prioritizeRrf(fused: HybridHit[], lexical: HybridHit[], context: RecallContext | undefined, cfg: ContextRecallSettings): ContextHit[] {
+export function prioritizeRrf(fused: HybridHit[], lexical: HybridHit[], context: RecallContext | undefined, cfg: ContextRecallSettings, eventScoredLocally = false, expandName?: (term: string) => string[]): ContextHit[] {
   const active = cfg.rrfContextEnabled && !!context;
-  const names = new Set(context?.participants.map(nameKey) ?? []);
+  const names = new Set(context?.participants.flatMap(n => expandName?.(nameKey(n)) ?? [nameKey(n)]) ?? []);
   const events = new Set(context?.eventIds ?? []);
   const exempt = new Set(lexical.slice(0, Math.max(0, Math.floor(cfg.rrfBm25Exemption || 0))).map(candidateKey));
   const threshold = Number.isFinite(cfg.rrfOtherEmbeddingThreshold) ? Math.max(0, Math.min(1, cfg.rrfOtherEmbeddingThreshold)) : .9;
@@ -26,10 +26,10 @@ export function prioritizeRrf(fused: HybridHit[], lexical: HybridHit[], context:
     const high = hit.similarity !== null && hit.similarity >= threshold;
     const lexicalTop = exempt.has(candidateKey(hit));
     const priority = !active || !names.size || !!present || !!tags?.public || high || lexicalTop;
-    const related = active && tags?.eventIds.some(id => events.has(id));
+    const related = !eventScoredLocally && active && tags?.eventIds.some(id => events.has(id));
     return { ...hit, contextPriority: priority,
       contextReason: !active ? '未启用' : !names.size ? '人物未确定' : present ? '在场人物' : tags?.public ? '公开'
-        : high ? '向量高相关例外' : lexicalTop ? 'BM25 前列例外' : tags?.participants === undefined ? '旧摘要/人物未知补位' : '其他人物补位',
+        : high ? '向量高相关例外' : lexicalTop ? '本地前列例外' : tags?.participants === undefined ? '旧摘要/人物未知补位' : '其他人物补位',
       // One bounded event bonus. Legacy plan links are ignored. Never a rerank score.
       contextScore: (hit.rrfScore ?? 0) * (related ? 1 + boost : 1),
     };

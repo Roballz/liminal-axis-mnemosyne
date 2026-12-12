@@ -1,15 +1,18 @@
 import MiniSearch from 'minisearch';
 
-export interface LexicalDocument { id: string; text: string }
+import { RecallTagIndex, type LocalFields, type LocalQuery } from './local-signals';
+
+export interface LexicalDocument { id: string; text: string; tags?: LocalFields }
 export interface LexicalRequest {
+  local?: LocalQuery;
   database: string; scope: string; documents: LexicalDocument[]; queries: string[]; exclude: string[]; topK: number;
 }
 // A full request also validates a persisted index on cold start. A delta
 // applies only to the successfully acknowledged state of this same worker.
 export interface LexicalWorkerRequest extends LexicalRequest { removed?: string[] }
-export interface LexicalResult { hits: { id: string; score: number }[]; persistent: boolean }
+export interface LexicalResult { hits: { id: string; score: number; reasons?: string[] }[]; persistent: boolean }
 const segmenter = typeof Intl.Segmenter === 'function' ? new Intl.Segmenter('zh', { granularity: 'word' }) : null;
-const VERSION = `minisearch-7.2-bm25plus-v1-${segmenter ? 'segmenter' : 'bigram'}`;
+const VERSION = `minisearch-7.2-bm25plus-tags-v2-${segmenter ? 'segmenter' : 'bigram'}`;
 const stop = new Set(['的', '了', '着', '吗', '呢', '啊', '是', '在', '和', '与', '及', '一个']);
 /** Unicode 分词保留名称和数字；旧 WebView 无 Segmenter 时用汉字双字组回退。 */
 export function tokenize(text: string): string[] {
@@ -20,11 +23,17 @@ export function tokenize(text: string): string[] {
       /^[\p{Script=Han}]{2,}$/u.test(word) ? Array.from(word).slice(1).map((_, i) => word.slice(i, i + 2)) : [word]) || [];
   return terms.filter(t => !stop.has(t));
 }
-const options = { fields: ['text'], tokenize, searchOptions: { prefix: false, fuzzy: false, combineWith: 'OR' as const } };
-export type LexicalSnapshot = { key: string; version: string; documents: LexicalDocument[]; index: string };
+const options = { fields: ['text', 'concepts', 'hooks'],
+  extractField: (doc: LexicalDocument, field: string) => field === 'concepts' || field === 'hooks'
+    ? doc.tags?.[field]?.join(' ') : doc[field as 'id' | 'text'],
+  tokenize, searchOptions: { prefix: false, fuzzy: false, combineWith: 'OR' as const } };
+export type LexicalSnapshot = { key: string; version: string; documents: LexicalDocument[]; index: string; changes?: Change[] };
+type Change = { id: string; doc?: LexicalDocument };
+type StoredPatch = Change & { erase?: boolean };
 export interface LexicalPersistence {
   load(key: string): Promise<LexicalSnapshot | undefined>;
   save(snapshot: LexicalSnapshot): Promise<unknown>;
+  patch?(key: string, changes: StoredPatch[]): Promise<unknown>;
 }
 let dbPromise: Promise<IDBDatabase> | undefined;
 function openDb(): Promise<IDBDatabase> {
@@ -36,13 +45,28 @@ function openDb(): Promise<IDBDatabase> {
   });
   return dbPromise;
 }
-async function persisted(key: string, snapshot?: LexicalSnapshot): Promise<LexicalSnapshot | undefined> {
+// Store deltas beside the base snapshot using compound keys. One edited
+// summary costs one small put, and repeated edits overwrite that same row.
+async function persisted(key: string, snapshot?: LexicalSnapshot, patch?: StoredPatch[]): Promise<LexicalSnapshot | undefined> {
   const db = await openDb();
   return new Promise((resolve, reject) => {
-    const tx = db.transaction('indexes', snapshot ? 'readwrite' : 'readonly');
+    const tx = db.transaction('indexes', snapshot || patch ? 'readwrite' : 'readonly');
     const store = tx.objectStore('indexes');
-    const request = snapshot ? store.put(snapshot) : store.get(key);
-    tx.oncomplete = () => resolve(snapshot || request.result);
+    const range = IDBKeyRange.bound([key], [key, []]);
+    if (patch) {
+      for (const change of patch) {
+        const rowKey = [key, change.id];
+        if (change.erase) store.delete(rowKey);
+        else store.put({ key: rowKey, ...change });
+      }
+      tx.oncomplete = () => resolve(undefined);
+    } else if (snapshot) {
+      store.delete(range); store.put(snapshot);
+      tx.oncomplete = () => resolve(snapshot);
+    } else {
+      const base = store.get(key), changes = store.getAll(range);
+      tx.oncomplete = () => resolve(base.result && { ...base.result, changes: changes.result });
+    }
     tx.onerror = () => reject(tx.error); tx.onabort = () => reject(tx.error);
   });
 }
@@ -52,6 +76,10 @@ export class LexicalIndex {
   private key = '';
   private index = new MiniSearch<LexicalDocument>(options);
   private documents = new Map<string, LexicalDocument>();
+  private signals = new RecallTagIndex();
+  private dirty = new Map<string, Change>();
+  private baseIds = new Set<string>();
+  private patchedIds = new Set<string>();
   private generation = 0;
   private revision = 0;
   private persistedRevision = -1;
@@ -61,6 +89,7 @@ export class LexicalIndex {
   private saving?: Promise<void>;
   constructor(private readonly storage: LexicalPersistence = {
     load: key => persisted(key), save: snapshot => persisted(snapshot.key, snapshot),
+    patch: (key, changes) => persisted(key, undefined, changes),
   }) {}
 
   private scheduleSave(): void {
@@ -84,9 +113,27 @@ export class LexicalIndex {
       const generation = this.generation, revision = this.revision;
       this.saveRequested = false;
       // No await between the two projections: both describe this exact revision.
-      const snapshot = { key: this.key, version: VERSION, documents: [...this.documents.values()], index: JSON.stringify(this.index) };
-      await this.storage.save(snapshot);
-      if (generation === this.generation) this.persistedRevision = revision;
+      const changes = [...this.dirty.values()];
+      const compact = this.patchedIds.size >= Math.max(256, this.documents.size / 2);
+      if (this.storage.patch && this.persistedRevision >= 0 && !compact) {
+        const patch = changes.map(c => !c.doc && !this.baseIds.has(c.id) ? { ...c, erase: true } : c);
+        await this.storage.patch(this.key, patch);
+        if (generation === this.generation) for (const c of patch) {
+          if ('erase' in c) this.patchedIds.delete(c.id);
+          else this.patchedIds.add(c.id);
+        }
+      } else {
+        const documents = [...this.documents.values()];
+        await this.storage.save({ key: this.key, version: VERSION, documents, index: JSON.stringify(this.index) });
+        if (generation === this.generation) {
+          this.baseIds = new Set(documents.map(d => d.id));
+          this.patchedIds.clear();
+        }
+      }
+      if (generation === this.generation) {
+        this.persistedRevision = revision;
+        for (const change of changes) if (this.dirty.get(change.id) === change) this.dirty.delete(change.id);
+      }
     }).finally(() => {
       if (this.saving === task) this.saving = undefined;
       if (this.saveRequested) this.scheduleSave();
@@ -99,6 +146,8 @@ export class LexicalIndex {
     const old = this.documents.get(id);
     if (!old) return;
     this.index.remove(old);
+    this.signals.update(id, old.tags, false);
+    this.dirty.set(id, { id });
     this.documents.delete(id);
     this.revision++;
   }
@@ -110,16 +159,27 @@ export class LexicalIndex {
       if (this.saveTimer !== undefined) { clearTimeout(this.saveTimer); this.saveTimer = undefined; }
       this.key = key; this.generation++; this.revision = 0; this.persistedRevision = -1;
       this.ready = false; this.saveRequested = false;
-      this.index = new MiniSearch(options); this.documents.clear();
+      this.baseIds.clear(); this.patchedIds.clear();
+      this.index = new MiniSearch(options); this.documents.clear(); this.signals = new RecallTagIndex(); this.dirty.clear();
       try {
         const saved = await this.storage.load(key);
         if (saved?.version === VERSION) {
           this.index = MiniSearch.loadJSON(saved.index, options);
-          this.documents = new Map(saved.documents.map(d => [d.id, d])); this.persistedRevision = 0;
+          this.documents = new Map(saved.documents.map(d => [d.id, d]));
+          this.baseIds = new Set(this.documents.keys());
+          for (const { id, doc } of saved.changes ?? []) {
+            this.patchedIds.add(id);
+            const old = this.documents.get(id);
+            if (old) this.index.remove(old);
+            if (doc) { this.documents.set(id, doc); this.index.add(doc); }
+            else this.documents.delete(id);
+          }
+          for (const doc of this.documents.values()) this.signals.update(doc.id, doc.tags, true);
+          this.persistedRevision = 0;
         }
       } catch {
         // 损坏的派生索引可从本次有效摘要重建，不能留下半加载状态。
-        this.index = new MiniSearch(options); this.documents.clear(); this.persistedRevision = -1;
+        this.index = new MiniSearch(options); this.documents.clear(); this.signals = new RecallTagIndex(); this.dirty.clear(); this.persistedRevision = -1;
       }
     }
     if (request.removed === undefined) {
@@ -129,11 +189,14 @@ export class LexicalIndex {
       for (const id of request.removed) this.removeDocument(id);
     }
     for (const doc of request.documents) {
-      if (this.documents.get(doc.id)?.text === doc.text) continue;
+      const old = this.documents.get(doc.id);
+      if (old?.text === doc.text && JSON.stringify(old.tags) === JSON.stringify(doc.tags)) continue;
       this.removeDocument(doc.id);
       this.revision++;
       const stored = { ...doc };
       this.index.add(stored); this.documents.set(stored.id, stored);
+      this.signals.update(doc.id, doc.tags, true);
+      this.dirty.set(doc.id, { id: doc.id, doc: stored });
     }
     const excluded = new Set(request.exclude);
     const scores = new Map<string, number>();
@@ -143,9 +206,24 @@ export class LexicalIndex {
         scores.set(String(hit.id), Math.max(scores.get(String(hit.id)) || 0, hit.score));
       }
     }
+    const aliases = new Map<string, string>();
+    const { scores: tagScores, expanded, reasonsFor } = this.signals.search(request.queries, request.local ?? {}, this.documents.size, excluded);
+    for (const [term, label] of expanded) for (const hit of this.index.search(term)) {
+      const id = String(hit.id);
+      if (!excluded.has(id) && hit.score > (scores.get(id) ?? 0)) {
+        aliases.set(id, label);
+        scores.set(id, hit.score);
+      }
+    }
+    for (const [id, score] of tagScores) scores.set(id, (scores.get(id) ?? 0) + score);
     this.ready = true;
     this.scheduleSave();
     return { persistent: this.persistedRevision === this.revision, hits: [...scores].map(([id, score]) => ({ id, score }))
-      .sort((a, b) => b.score - a.score || a.id.localeCompare(b.id)).slice(0, request.topK) };
+      .sort((a, b) => b.score - a.score || a.id.localeCompare(b.id)).slice(0, request.topK)
+      .map(({ id, score }) => {
+        const reasons = reasonsFor(id);
+        if (score > (tagScores.get(id) ?? 0)) reasons.unshift(aliases.has(id) ? '别名分词 ' + aliases.get(id) : 'BM25 分词');
+        return { id, score, reasons };
+      }) };
   }
 }

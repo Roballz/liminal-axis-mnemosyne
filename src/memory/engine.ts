@@ -1,6 +1,6 @@
 import { sourceSnapshot, sameSourceSnapshot } from './source-snapshot';
 import { requestSummaryResponse, applySummaryResponse, openSummaryResponse, summaryResponseError, summaryResponses, type SummaryRequestOptions, type SummaryResponse } from './summary-response';
-import { generatedTags, type EventHint } from './contextTags';
+import { generatedTags, normalizeTags, type EventHint } from './contextTags';
 import { describePlanWrite } from './plan-write';
 import { eventHintsBefore } from '@/mnemosyne/events';
 import { activeLibrary } from '@/mnemosyne/db';
@@ -1253,7 +1253,7 @@ async function floorSummaryContext(chat: STMessage[], aiFloor: number, targets: 
     items: stateBefore.items,
     itemLog: stateBefore.itemLog,
     scenes: stateBefore.scenes.map(s => ({ path: s.path, desc: s.desc })),
-    npcs: stateBefore.npcs.map(n => ({ name: n.name, gender: n.gender, age: n.age, ageTime: n.ageTime, relation: n.relation, affinityInner: n.affinityInner, affinityOuter: n.affinityOuter, affinityNote: n.affinityNote, ties: n.ties, title: n.title, personality: n.personality, important: n.important, outfit: n.outfit, condition: n.condition, follow: n.follow, location: n.location,
+    npcs: stateBefore.npcs.map(n => ({ name: n.name, aliases: n.aliases, gender: n.gender, age: n.age, ageTime: n.ageTime, relation: n.relation, affinityInner: n.affinityInner, affinityOuter: n.affinityOuter, affinityNote: n.affinityNote, ties: n.ties, title: n.title, personality: n.personality, important: n.important, outfit: n.outfit, condition: n.condition, follow: n.follow, location: n.location,
       // 在场标记按「本楼之前」的状态算,要 AI 逐个对照做离场/归场对账(与注入端同一权威判定)
       presence: presence(n) })),
     openPlans: openPlansOrdered,
@@ -1314,13 +1314,14 @@ export async function draftFloorCorrection(floor: number, guard: () => boolean) 
       charCard && buildCharCardSystem(charCard), persona && buildPersonaSystem(persona),
       worldInfo && buildWorldInfoSystem(worldInfo), prompt.system].filter(Boolean).join('\n\n');
     const raw = await sender.send([{ role: 'system', content: system },
-      { role: 'user', content: prompt.user + '\n本次仅修订本楼摘要，只返回含非空 summary 字符串的 JSON。' }], { beforeFallback: current });
+      { role: 'user', content: prompt.user + '\n本次仅修订本楼摘要，返回非空 summary；tags 可提供 mentioned、concepts、hooks，新草稿中确认应清除某类标签时给空数组。' }], { beforeFallback: current });
     current();
-    const text = llmString(extractJsonObject<SummaryDelta>(raw)?.summary);
+    const result = extractJsonObject<SummaryDelta>(raw);
+    const text = llmString(result?.summary);
     if (!text) throw new Error('AI 未返回有效摘要，原摘要已保留');
     const fresh = await responseEvidence(evidence, targets, current);
     assertSummaryEvidence(fresh);
-    return { text, recordSources: () => attachSummaryEvidence(chat, floor, fresh, targets, true) };
+    return { text, recallTags: normalizeTags(result?.tags), recordSources: () => attachSummaryEvidence(chat, floor, fresh, targets, true) };
   } finally { busy = false; engineState.running = false; }
 }
 async function summarizeFloorWork(

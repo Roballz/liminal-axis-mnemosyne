@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { splitTerms } from '@/memory/contextTags';
 import { apiSettings } from '@/api/settings';
 import Icon from '@/components/Icon.vue';
 import BbsSelect from '@/components/BbsSelect.vue';
@@ -21,7 +22,7 @@ const protagonistName = computed(() => {
   void derivedMeta.rev;
   return getContext()?.name1?.trim() || '主角';
 });
-const protagonistHasData = computed(() => Object.values(memory.protagonist).some(value => !!value?.trim()));
+const protagonistHasData = computed(() => Object.values(memory.protagonist).some(value => Array.isArray(value) ? value.length > 0 : !!value?.trim()));
 const protagonistHasDetails = computed(() => [
   memory.protagonist.age,
   memory.protagonist.identity,
@@ -42,6 +43,7 @@ function ageTitle(age?: string, ageTime?: string): string {
 const protagonistAge = computed(() => shownAge(memory.protagonist.age, memory.protagonist.ageTime));
 
 interface ProtagonistDraft {
+  aliases: string;
   gender: string;
   age: string;
   identity: string;
@@ -54,6 +56,7 @@ const protagonistEditing = ref<ProtagonistDraft | null>(null);
 function openProtagonistEdit() {
   if (!hasLeaf.value) return;
   protagonistEditing.value = {
+    aliases: memory.protagonist.aliases?.join('、') ?? '',
     gender: memory.protagonist.gender ?? '',
     age: memory.protagonist.age ?? '',
     identity: memory.protagonist.identity ?? '',
@@ -70,7 +73,7 @@ function saveProtagonistEdit() {
   if (!draft) return;
   // 年龄没改时带上旧锚点,防止重放把锚点刷成「此刻」(等于错误冻龄);真改了才留给重放盖新锚点
   const ageTime = draft.age.trim() && draft.age.trim() === memory.protagonist.age ? memory.protagonist.ageTime : undefined;
-  if (setProtagonist({ ...draft, ageTime })) protagonistEditing.value = null;
+  if (setProtagonist({ ...draft, aliases: splitTerms(draft.aliases), ageTime })) protagonistEditing.value = null;
 }
 
 /* —— 生活小档案(三投放层:置顶常驻 / 时效相关浮现 / 沉降仅触发)—— */
@@ -213,6 +216,7 @@ function askRemove(npc: MemNpc) {
 const composerOpen = ref(false);
 const nameInput = ref<HTMLInputElement | null>(null);
 interface NpcDraft {
+  aliases: string;
   name: string;
   gender: string;
   age: string;
@@ -231,7 +235,7 @@ interface NpcDraft {
   location: string;
 }
 function emptyDraft(): NpcDraft {
-  return { name: '', gender: '', age: '', relation: '', affinityInner: '', affinityOuter: '', affinityNote: '', ties: '', title: '', personality: '', desc: '', outfit: '', condition: '', important: false, follow: false, location: memory.state.location || '' };
+  return { name: '', aliases: '', gender: '', age: '', relation: '', affinityInner: '', affinityOuter: '', affinityNote: '', ties: '', title: '', personality: '', desc: '', outfit: '', condition: '', important: false, follow: false, location: memory.state.location || '' };
 }
 const draft = ref<NpcDraft>(emptyDraft());
 
@@ -249,6 +253,7 @@ function addNpc() {
   if (!d.name.trim()) return;
   const ok = upsertNpc({
     name: d.name,
+    aliases: splitTerms(d.aliases),
     gender: d.gender,
     age: d.age,
     relation: d.relation,
@@ -279,6 +284,7 @@ function openEdit(npc: MemNpc) {
   editing.value = {
     oldName: npc.name,
     name: npc.name,
+    aliases: npc.aliases?.join('、') ?? '',
     gender: npc.gender ?? '',
     age: npc.age ?? '',
     relation: npc.relation ?? '',
@@ -304,6 +310,7 @@ function saveEdit() {
   if (!e || !e.name.trim()) return;
   editNpc(e.oldName, {
     name: e.name,
+    aliases: splitTerms(e.aliases),
     gender: e.gender,
     age: e.age,
     relation: e.relation,
@@ -427,6 +434,7 @@ function confirmRemove() {
         <div class="bbs-npc-body">
           <div class="bbs-npc-head">
             <span class="bbs-npc-name" :title="protagonistName">{{ protagonistName }}</span>
+                <small v-if="memory.protagonist.aliases?.length" class="bbs-npc-gender">别名 · {{ memory.protagonist.aliases.join('、') }}</small>
             <span v-if="memory.protagonist.gender" class="bbs-npc-gender">{{ memory.protagonist.gender }}</span>
             <span v-if="protagonistAge" class="bbs-npc-gender" :title="ageTitle(memory.protagonist.age, memory.protagonist.ageTime)">{{ protagonistAge }}</span>
             <span class="bbs-npc-acts">
@@ -466,6 +474,7 @@ function confirmRemove() {
             <div class="bbs-npc-body">
               <div class="bbs-npc-head">
                 <span class="bbs-npc-name" :title="n.name">{{ n.name }}</span>
+                <small v-if="n.aliases?.length" class="bbs-npc-gender">别名 · {{ n.aliases.join('、') }}</small>
                 <span v-if="n.gender" class="bbs-npc-gender">{{ n.gender }}</span>
                 <span v-if="shownAge(n.age, n.ageTime)" class="bbs-npc-gender" :title="ageTitle(n.age, n.ageTime)">{{ shownAge(n.age, n.ageTime) }}</span>
                 <span class="bbs-npc-acts">
@@ -504,6 +513,7 @@ function confirmRemove() {
             <div class="bbs-npc-body">
               <div class="bbs-npc-head">
                 <span class="bbs-npc-name" :title="n.name">{{ n.name }}</span>
+                <small v-if="n.aliases?.length" class="bbs-npc-gender">别名 · {{ n.aliases.join('、') }}</small>
                 <span v-if="n.gender" class="bbs-npc-gender">{{ n.gender }}</span>
                 <span v-if="shownAge(n.age, n.ageTime)" class="bbs-npc-gender" :title="ageTitle(n.age, n.ageTime)">{{ shownAge(n.age, n.ageTime) }}</span>
                 <span class="bbs-npc-acts">
@@ -560,6 +570,7 @@ function confirmRemove() {
             <div class="bbs-npc-body">
               <div class="bbs-npc-head">
                 <span class="bbs-npc-name" :title="n.name">{{ n.name }}</span>
+                <small v-if="n.aliases?.length" class="bbs-npc-gender">别名 · {{ n.aliases.join('、') }}</small>
                 <span v-if="n.gender" class="bbs-npc-gender">{{ n.gender }}</span>
                 <span v-if="shownAge(n.age, n.ageTime)" class="bbs-npc-gender" :title="ageTitle(n.age, n.ageTime)">{{ shownAge(n.age, n.ageTime) }}</span>
                 <span class="bbs-npc-acts">
@@ -608,6 +619,7 @@ function confirmRemove() {
             <div class="bbs-npc-body">
               <div class="bbs-npc-head">
                 <span class="bbs-npc-name" :title="n.name">{{ n.name }}</span>
+                <small v-if="n.aliases?.length" class="bbs-npc-gender">别名 · {{ n.aliases.join('、') }}</small>
                 <span v-if="n.gender" class="bbs-npc-gender">{{ n.gender }}</span>
                 <span v-if="shownAge(n.age, n.ageTime)" class="bbs-npc-gender" :title="ageTitle(n.age, n.ageTime)">{{ shownAge(n.age, n.ageTime) }}</span>
                 <span class="bbs-npc-acts">
@@ -658,6 +670,10 @@ function confirmRemove() {
           <span class="bbs-modal-title">编辑主角档案</span>
           <button class="bbs-item-act" type="button" title="关闭" @click="cancelProtagonistEdit"><Icon name="close" /></button>
         </header>
+        <label class="bbs-modal-field">
+          <span class="bbs-modal-label">别名</span>
+          <input v-model="protagonistEditing.aliases" class="bbs-input" placeholder="多个称呼用顿号分隔" />
+        </label>
         <label class="bbs-modal-field">
           <span class="bbs-modal-label">性别</span>
           <input v-model="protagonistEditing.gender" class="bbs-input" type="text" placeholder="如:男、女" />
@@ -735,6 +751,10 @@ function confirmRemove() {
           <input ref="nameInput" v-model="draft.name" class="bbs-input" type="text" placeholder="角色名" @keydown.enter="addNpc" />
         </label>
         <label class="bbs-modal-field">
+          <span class="bbs-modal-label">别名</span>
+          <input v-model="draft.aliases" class="bbs-input" placeholder="多个称呼用顿号分隔" />
+        </label>
+        <label class="bbs-modal-field">
           <span class="bbs-modal-label">性别</span>
           <input v-model="draft.gender" class="bbs-input" type="text" placeholder="如:男、女" @keydown.enter="addNpc" />
         </label>
@@ -809,6 +829,10 @@ function confirmRemove() {
         <label class="bbs-modal-field">
           <span class="bbs-modal-label">名字</span>
           <input v-model="editing.name" class="bbs-input" type="text" placeholder="角色名" />
+        </label>
+        <label class="bbs-modal-field">
+          <span class="bbs-modal-label">别名</span>
+          <input v-model="editing.aliases" class="bbs-input" placeholder="多个称呼用顿号分隔" />
         </label>
         <label class="bbs-modal-field">
           <span class="bbs-modal-label">性别</span>

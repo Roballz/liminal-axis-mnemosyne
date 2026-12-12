@@ -651,7 +651,7 @@ export function buildStateInjectionText(): string {
 
   // 状态块在有任何有意义内容时才注入(物品/计划即使空也会有「(无)」占位,
   // 但只要存在摘要或时间/地点就值得带上整块)
-  const hasProtagonist = inj.protagonist && Object.values(memory.protagonist).some(value => !!oneLine(value));
+  const hasProtagonist = inj.protagonist && Object.values(memory.protagonist).some(value => typeof value === 'string' && !!oneLine(value));
   const hasState = memory.state.time || memory.state.location || (inj.sceneFocus && memory.state.sceneFocus) || hasProtagonist || (itemsOn && memory.items.length) || (scenesOn && memory.scenes.length) || (npcsOn && memory.npcs.length) || openPlans.length || !!eventText || hasVarState || (inj.lifeDetails && memory.lifeDetails.length);
   const customTables = dailyTableText();
   if (!hasState && !customTables) return '';

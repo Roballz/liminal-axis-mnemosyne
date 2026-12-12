@@ -7,7 +7,7 @@ import type { MemSummary } from '@/memory/types';
 import { higherHostMemory } from './higher-summary-confirmation';
 import { higherRevisionSteps, type SummaryRevisionStep } from './summary-edit-plan';
 import { getLeaf, saveLeafCorrection, editSummary } from '@/memory/apply';
-import { normalizeTags, type EventHint } from '@/memory/contextTags';
+import { normalizeTags, recallFields, splitTerms, type SummaryTags, type EventHint } from '@/memory/contextTags';
 import { getContext } from '@/st/context';
 import { activeLibrary } from './db';
 import { keepSummaries } from './canonical';
@@ -18,7 +18,7 @@ import { saveMemberships } from './event-memberships';
 import { retainRecoveredSummaries } from './summary-recovery-confirmation';
 import { bodyEditSignal, editedSummaryFloor, editedSummary, summaryEditSignal, type EditedSummary } from './summary-edit-signal';
 
-interface SummaryDraft extends SummaryRevisionStep { text: string; participants: string; eventIds: string[] }
+interface SummaryDraft extends SummaryRevisionStep { text: string; participants: string; mentioned: string; concepts: string; hooks: string; eventIds: string[] }
 export { SUMMARY_EDIT_NOTICE } from './summary-edit-plan';
 export const summaryEditPrompt = reactive({
     open: false, busy: false, count: 0, error: '', progress: '', blocker: null as ReplyBlocker | null,
@@ -59,7 +59,8 @@ function loadStep() {
     originalParticipants = leaf?.tags?.participants?.join('、') ?? '';
     generatedDraft = undefined; approvedStep = undefined;
     Object.assign(summaryEditPrompt, { open: true, draft: { ...step, text: leaf?.text ?? summary!.text,
-        participants: originalParticipants, eventIds: [...originalLinks] },
+        mentioned: leaf?.tags?.mentioned?.join('、') ?? '', concepts: leaf?.tags?.concepts?.join('、') ?? '',
+        hooks: leaf?.tags?.hooks?.join('、') ?? '', participants: originalParticipants, eventIds: [...originalLinks] },
         count: steps.length - cursor, step: cursor + 1, total: steps.length, hasNext: cursor + 1 < steps.length,
         affected: steps.slice(cursor + 1).map(item => item.label), events: pending.events, progress: '', error: '' });
 }
@@ -137,10 +138,14 @@ export async function resolveSummaryEdit(action: 'keep' | 'update' | 'later') {
         }
         await checkCurrent();
         if (action === 'update') {
-            const generated = draft.level === 0
+            const generated: { text: string; recallTags?: SummaryTags; recordSources?: () => void } = draft.level === 0
                 ? await draftFloorCorrection(draft.floor!, guard) : await draftHigherCorrection(draft.hostId, guard);
             await checkCurrent();
             generatedDraft = generated; draft.text = generated.text;
+            if (generated.recallTags) for (const key of recallFields) {
+                const terms = generated.recallTags?.[key];
+                if (terms) draft[key] = terms.join('、');
+            }
             summaryEditPrompt.progress = 'AI 草稿已生成，请核对或修改后确认保存。';
             return;
         }
@@ -154,10 +159,13 @@ export async function resolveSummaryEdit(action: 'keep' | 'update' | 'later') {
                 originalUnarchived = undefined;
                 await refresh(archived);
             }
-            const tagsChanged = draft.participants !== originalParticipants;
+            const changedFields = recallFields.filter(key => draft[key] !== (leaf.tags?.[key]?.join('、') ?? ''));
+            const tagsChanged = draft.participants !== originalParticipants || changedFields.length > 0;
             if (generatedDraft || text !== leaf.text || tagsChanged) {
                 approvedStep = undefined;
-                const tags = tagsChanged ? normalizeTags({ ...leaf.tags, participants: draft.participants.split(/[、，,\n]+/) }) : leaf.tags;
+                const tags = tagsChanged ? normalizeTags({ ...leaf.tags,
+                    ...(draft.participants !== originalParticipants ? { participants: draft.participants.split(/[、，,\n]+/) } : {}),
+                    ...Object.fromEntries(changedFields.map(key => [key, splitTerms(draft[key])])) }) : leaf.tags;
                 check(saveLeafCorrection(draft.floor!, draft.hostId, text, tags), '摘要已改变');
                 generatedDraft?.recordSources?.();
                 if (generatedDraft) originalLinks.forEach(id => rewrittenEvents.add(id));

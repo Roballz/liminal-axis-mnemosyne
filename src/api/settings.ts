@@ -98,9 +98,9 @@ export interface VectorEndpoint {
 
 /**
  * 召回参数。召回管线:
- *  ① 向量按最高余弦取候选；可选 BM25 独立取候选，两路去重、RRF 后进入 rerank。
- *     候选阶段不套 embedding 阈值。BM25 关闭时保留原生向量候选路线。
- *  ② rerank 达阈值的先占原文额度；BM25、RRF 独立榜依次跳过已选切片补摘要；向量摘要最后补余量。
+ *  ① 向量按最高余弦取候选；可选 本地混合检索取候选，两路去重、RRF 后进入 rerank。
+ *     候选阶段不套 embedding 阈值。本地混合关闭时保留原生向量候选路线。
+ *  ② rerank 达阈值的先占原文额度；本地混合、RRF 独立榜依次跳过已选切片补摘要；向量摘要最后补余量。
  *  ③ 仅向量摘要须过 embeddingThreshold；四档合计 ≤ finalRecallCount。
  */
 export interface VectorRecallSettings {
@@ -112,13 +112,13 @@ export interface VectorRecallSettings {
   injectionDepth: number;
   /** 向量候选数:纯按 embedding 相似度取 top-N(不套阈值过滤) */
   rerankCandidates: number;
-  /** 本地摘要 BM25 候选数，0 关闭；独立于向量候选数。 */
+  /** 本地混合候选数，0 关闭；独立于向量候选数。 */
   bm25Candidates: number;
   /** 两路去重、RRF 后送入 rerank 的总数。 */
   fusionCandidates: number;
-  /** 注入中 BM25 摘要的最大数，已升原文的条目不占此额度。 */
+  /** 注入中本地混合摘要的最大数，已升原文的条目不占此额度。 */
   bm25Count: number;
-  /** 独立 RRF 摘要名额，跳过已选原文和 BM25 摘要；0 关闭。 */
+  /** 独立 RRF 摘要名额，跳过已选原文和本地混合摘要；0 关闭。 */
   rrfCount: number;
   /** embedding 相似度阈值:仅用于 ② 摘要档准入门槛(低于此连摘要都不召回);不影响 ① 取候选 */
   embeddingThreshold: number;
@@ -380,7 +380,7 @@ function defaults(): ApiSettings {
       recall: {
         injectionDepth: DEFAULT_RECALL_INJECTION_DEPTH,
         rerankCandidates: 20,
-        bm25Candidates: 0,
+        bm25Candidates: 20,
         fusionCandidates: 20,
         bm25Count: 2,
         rrfCount: 0,
@@ -511,7 +511,7 @@ function normalize(raw: unknown): ApiSettings {
   };
   // 召回注入深度:非负整数;老配置缺失、非法或输入框暂时为空时回退 D0。
   merged.vector.recall.injectionDepth = normalizeRecallInjectionDepth(merged.vector.recall.injectionDepth);
-  // 老配置保留原先的候选预算；BM25 默认关闭，不擅自改变既有召回结果。
+  // 兼容旧候选预算，原 BM25 名额用于本地混合检索，显式设置的 0 继续生效。
   if (rv.recall?.fusionCandidates === undefined) merged.vector.recall.fusionCandidates = merged.vector.recall.rerankCandidates;
   merged.vector.recall = normalizeHybridLimits(merged.vector.recall);
   // 召回起始 AI 楼数:非负整数,缺失/非法回退 0(不限制)

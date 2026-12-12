@@ -191,6 +191,7 @@ export type NpcPresence = 'present' | 'nearby' | 'absent';
  * important=true 的「主要角色」:永远全量注入(跳过在场判定),界面/注入弱化档案、突出即时状态面板。
  */
 export interface MemNpc extends NpcAffinity {
+  aliases?: string[];
   id: string;
   /** 名字(同时作为匹配键) */
   name: string;
@@ -234,6 +235,7 @@ export interface MemNpc extends NpcAffinity {
  * 地点与物品已有独立状态,不在这里重复。
  */
 export interface MemProtagonist {
+  aliases?: string[];
   /** 性别/性别表现(正文明确时记录) */
   gender?: string;
   /** 年龄原文(与 NPC 同机制:配 ageTime 锚点,展示/注入时按当前故事时间推算) */
@@ -523,6 +525,7 @@ export interface ItemDelta extends ItemFields {
 
 /** NPC 指令里单个角色的形状(AI / 手动共用) */
 export interface NpcDelta extends NpcAffinity {
+  aliases?: string[];
   name: string;
   /** 性别(档案层,短值;所有分档都注入) */
   gender?: string;
@@ -560,6 +563,7 @@ export interface NpcDelta extends NpcAffinity {
  * 字段省略=保持不变;空字符串=明确清空旧值(如伤势痊愈、脱下旧着装)。
  */
 export interface ProtagonistDelta {
+  aliases?: string[];
   gender?: string;
   /** 年龄原文(首次明确/纠正时才写;ageTime 锚点由重放自动盖) */
   age?: string;

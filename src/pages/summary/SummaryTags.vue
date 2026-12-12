@@ -7,7 +7,7 @@ import { getContext } from '@/st/context';
 import { toast } from '@/st/toast';
 import { getLeaf, editLeafTags } from '@/memory/apply';
 import { derivedMeta } from '@/memory/store';
-import { normalizeTags, type EventHint, type SummaryTags } from '@/memory/contextTags';
+import { normalizeTags, splitTerms, type EventHint, type SummaryTags } from '@/memory/contextTags';
 import { dailyInstalled, dailyState, hostVersion, syncDaily, readDailyEventEditor, dailyCurrent, refreshDailyTables } from '@/mnemosyne/bridge';
 import { refreshInjection } from '@/memory/inject';
 import { saveMemberships } from '@/mnemosyne/event-memberships';
@@ -33,6 +33,8 @@ const filteredEvents = computed(() => {
 });
 const displayedEvents = computed(() => filteredEvents.value.slice(0, eventPageSize.value));
 const participants = ref(''), reason = ref(''), eventIds = ref<string[]>([]);
+const mentioned = ref(''), concepts = ref(''), hooks = ref('');
+let initialEventIds = new Set<string>();
 let expectedHost = '';
 async function open(publication = false) {
   busy.value = true;
@@ -48,8 +50,12 @@ async function open(publication = false) {
     expectedHost = hostVersion();
     publicOnly.value = publication;
     participants.value = tags.value?.participants?.join('、') ?? '';
+    mentioned.value = tags.value?.mentioned?.join('、') ?? '';
+    concepts.value = tags.value?.concepts?.join('、') ?? '';
+    hooks.value = tags.value?.hooks?.join('、') ?? '';
     reason.value = tags.value?.public?.reason ?? '';
     eventIds.value = editor ? editor.projection.cards.filter(c => c.members.some(m => m.memory === memoryId)).map(c => c.chain.id) : [...(tags.value?.eventIds ?? [])];
+    initialEventIds = new Set(eventIds.value);
     eventSearch.value = '';
     eventPageSize.value = 80;
     opened.value = true;
@@ -71,23 +77,30 @@ async function togglePublic() {
 async function save() {
   if (expectedHost !== hostVersion()) { toast('聊天或摘要已改变，请重新打开编辑窗口', 'warning'); return; }
   if (publicOnly.value && !reason.value.trim()) return;
+  const membershipChanged = initialEventIds.size !== eventIds.value.length || eventIds.value.some(id => !initialEventIds.has(id));
   const next: SummaryTags = publicOnly.value
     ? { ...(tags.value ?? { version: 1, planIds: [], eventIds: [] }), public: { reason: reason.value.trim() } }
-    : { version: 1, participants: participants.value.split(/[、,，\n]/).map(s => s.trim()).filter(Boolean),
-      planIds: tags.value?.planIds ?? [], eventIds: eventIds.value, ...(tags.value?.public ? { public: tags.value.public } : {}) };
+    : { version: 1, ...(participants.value.trim() || tags.value?.participants ? { participants: participants.value.split(/[、,，\n]/).map(s => s.trim()).filter(Boolean) } : {}),
+      ...(mentioned.value || tags.value?.mentioned ? { mentioned: splitTerms(mentioned.value) } : {}),
+      ...(concepts.value || tags.value?.concepts ? { concepts: splitTerms(concepts.value) } : {}),
+      ...(hooks.value || tags.value?.hooks ? { hooks: splitTerms(hooks.value) } : {}),
+      planIds: tags.value?.planIds ?? [], eventIds: membershipChanged ? eventIds.value : tags.value?.eventIds ?? [], ...(tags.value?.public ? { public: tags.value.public } : {}) };
   busy.value = true;
   let membershipSaved = false;
   try {
     if (editor && !publicOnly.value) {
       const session = editor;
       if (session.lib !== await activeLibrary() || !await dailyCurrent(session.view, session.host, session.generation)) throw new Error('事件已改变，请重新打开');
-      await saveMemberships(session.lib, session.view, { mode: 'replace', memories: [memoryId], eventIds: eventIds.value },
+      if (membershipChanged) {
+        await saveMemberships(session.lib, session.view, { mode: 'replace', memories: [memoryId], eventIds: eventIds.value },
         () => expectedHost === hostVersion() && session.generation === dailyState.generation);
-      membershipSaved = true;
-      await refreshDailyTables();
+        membershipSaved = true;
+        await refreshDailyTables();
+      }
     }
     if (expectedHost !== hostVersion()) throw new Error('摘要已改变，请重新打开');
-    await persist(next); opened.value = false;
+    if (JSON.stringify(normalizeTags(next)) !== JSON.stringify(tags.value)) await persist(next);
+    opened.value = false;
   }
   catch (error) { toast(`${membershipSaved ? '事件关联已保存；标签未完成：' : ''}${(error as Error).message}`, 'warning'); }
   finally { busy.value = false; }
@@ -96,7 +109,7 @@ async function save() {
 
 <template>
   <div class="bbs-tags-top">
-    <button class="bbs-tag-names" type="button" title="编辑在场人物和关联事项" :disabled="busy" @click.stop="open()">
+    <button class="bbs-tag-names" type="button" title="编辑人物、召回标签和事件" :disabled="busy" @click.stop="open()">
       <span v-for="name in tags?.participants" :key="name">{{ name }}</span>
       <span v-if="!tags?.participants?.length" class="bbs-tag-empty">{{ tags?.participants ? '未标记人物' : '添加人物' }}</span>
     </button>
@@ -112,6 +125,9 @@ async function save() {
       </template>
       <template v-else>
         <label>在场人物<input v-model="participants" class="bbs-input" placeholder="名字之间用顿号分隔" /></label>
+        <label>提及人物<input v-model="mentioned" class="bbs-input" placeholder="被谈及但未在场的人，用顿号分隔" /></label>
+        <label>概念／关键词<input v-model="concepts" class="bbs-input" placeholder="如：紧急联系人、住院告知书" /></label>
+        <label>伏笔线索<input v-model="hooks" class="bbs-input" placeholder="如：录屏缺失的十秒" /></label>
         <fieldset v-if="events.length"><legend>相关事件（完整目录 · {{ events.length }} 条）</legend>
           <input v-model="eventSearch" class="bbs-input" placeholder="搜索事件名称或 ID" @input="eventPageSize = 80" />
           <label v-for="e in displayedEvents" :key="e.id"><input v-model="eventIds" type="checkbox" :value="e.id" />{{ e.title }}<small v-if="e.archived">已归档</small><small v-if="e.needsReview">待审核</small></label>

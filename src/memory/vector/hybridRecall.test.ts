@@ -58,7 +58,12 @@ it('真实 BM25 候选 A 升原文，独立榜 B/C 补齐，D 向量补位；原
   expect(finalText()).toContain('A 原文'); expect(finalText()).not.toContain('A 摘要');
   for (const id of ['B', 'C', 'D']) expect(finalText()).toContain(`${id} 摘要`);
   expect(finalText()).not.toContain('B 原文'); expect(recallDebug.bm25).toHaveLength(4);
+  expect(recallDebug.bm25[0]).toMatchObject({ leafId: 'A', reasons: ['BM25 分词'] });
+  expect(recallDebug.fusion[0]).toMatchObject({ leafId: 'A', vectorRank: 1, localRank: 1 });
+  expect(recallDebug.rerank.find(h => h.leafId === 'B')?.selectedBy).toBe('本地混合');
+  expect(recallDebug.rerank.find(h => h.leafId === 'D')?.selectedBy).toBe('向量');
   await runVectorRecall(); expect(rewrite.rewriteQuery).toHaveBeenCalledTimes(1);
+  expect(recallDebug.fusion[0]).toMatchObject({ vectorRank: 1, localRank: 1 });
 });
 
 it('RRF 独立摘要可越过重排截断，修改额度使缓存失效，关闭 BM25 不走 RRF', async () => {
@@ -84,7 +89,7 @@ it('BM25 独有候选可以经 rerank 升原文，不要求 embedding 达标', a
   expect(finalText()).toContain('B 摘要'); expect(finalText()).toContain('C 摘要');
 });
 
-it('人物规则仅改变RRF摘要：原始Top1仍送rerank，BM25与向量继续按原榜补位', async () => {
+it('当前人物进入本地榜，双路共同命中仍先送重排，同一条摘要只占一个名额', async () => {
   Object.assign(settings.apiSettings.vector.recall, { bm25Count: 1, rrfCount: 1, rrfContextEnabled: true,
     rrfBm25Exemption: 0, rrfOtherEmbeddingThreshold: .99, rrfAssociationBoost: .15 });
   const chat = context.getContext()!.chat;
@@ -96,9 +101,12 @@ it('人物规则仅改变RRF摘要：原始Top1仍送rerank，BM25与向量继�
     context: { participants: ['甲'], planIds: [], eventIds: [] } });
   await runVectorRecall();
   expect(embed.rerankDocuments).toHaveBeenCalledWith('回忆徽章', ['A 原文'], 1, expect.any(AbortSignal));
+  expect(recallDebug.bm25[0].leafId).toBe('C');
   expect(recallDebug.contextRanked?.[0]).toMatchObject({ leafId: 'C', reason: '在场人物' });
   expect(finalText()).toContain('A 原文');
-  for (const id of ['B', 'C', 'D']) expect(finalText()).toContain(`${id} 摘要`);
+  expect(finalText().match(/C 摘要/g)).toHaveLength(1);
+  expect(finalText()).toContain('D 摘要');
+  expect(finalText()).not.toContain('B 摘要');
 });
 
 it('rerank 失败保留原生向量回退，BM25 独有项不借分升原文，仍按自身榜补位', async () => {

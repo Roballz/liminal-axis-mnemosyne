@@ -7,20 +7,21 @@ type Job = {
 };
 let worker: Worker | undefined;
 let serial = 0;
-type Acknowledged = { database: string; scope: string; documents: Map<string, string>; version?: string };
+type Acknowledged = { database: string; scope: string; documents: Map<string, { text: string; tags?: string }>; version?: string };
 let acknowledged: Acknowledged | undefined;
 
 function prepare(job: Job): { request: LexicalWorkerRequest; next: Acknowledged } {
   const { database, scope, queries, exclude, topK } = job.request;
-  const query = { database, scope, queries, exclude, topK };
+  const query = { database, scope, queries, exclude, topK, local: job.request.local };
   const prior = acknowledged?.database === database && acknowledged.scope === scope ? acknowledged : undefined;
   if (prior && job.documentVersion !== undefined && prior.version === job.documentVersion)
     return { request: { ...query, documents: [], removed: [] }, next: prior };
-  const documents = new Map<string, string>();
+  const documents: Acknowledged['documents'] = new Map();
   const changed: LexicalDocument[] = [];
   for (const doc of job.request.documents) {
-    documents.set(doc.id, doc.text);
-    if (prior?.documents.get(doc.id) !== doc.text) changed.push(doc);
+    const tags = JSON.stringify(doc.tags), old = prior?.documents.get(doc.id);
+    documents.set(doc.id, { text: doc.text, tags });
+    if (old?.text !== doc.text || old.tags !== tags) changed.push(doc);
   }
   const removed: string[] | undefined = prior ? [] : undefined;
   if (prior && removed) for (const id of prior.documents.keys()) if (!documents.has(id)) removed.push(id);

@@ -17,8 +17,12 @@ function snapshot(value: unknown, active = new Set<object>()): unknown {
   if (active.has(value)) throw unsupported;
   const ownKeys = keys(value);
   active.add(value);
-  const copy: unknown[] | Record<string, unknown> = Array.isArray(value) ? new Array(value.length) : {};
-  for (const key of ownKeys) Object.defineProperty(copy, key, { value: snapshot((value as Record<string, unknown>)[key], active), enumerable: true, writable: true, configurable: true });
+  const copy = Array.isArray(value) ? new Array(value.length) : Object.create(null);
+  for (const key of ownKeys) {
+    const item = snapshot((value as Record<string, unknown>)[key], active);
+    if (key === '__proto__') Object.defineProperty(copy, key, { value: item, enumerable: true });
+    else copy[key] = item;
+  }
   active.delete(value);
   return copy;
 }

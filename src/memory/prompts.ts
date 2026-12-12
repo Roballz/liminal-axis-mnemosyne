@@ -461,7 +461,7 @@ summary 必填；本次提供自定义表时，customTables 也必填，并须�
 {
   "summary": "本轮剧情摘要,见下方【摘要撰写规则】。",
   "customTables": [{"table_id":"提供的真实表ID","add":[],"update":[]}],
-  "tags": {"participants":["实际在场人物名"],"eventIds":[]},
+  "tags": {"participants":["实际在场人物名"],"mentioned":[],"concepts":[],"hooks":[],"eventIds":[]},
 {{time_field}}
   "location": "本轮结束时主角所在地点(有变化才写,可写得很细,如「滨江区某老小区-302室屋内」)",
   "locationPath": ["在【已知地点】里、与上面 location 对应的场景节点完整路径,由粗到细(可比 location 粗)。给了 location 就尽量给它,作精确定位"],
@@ -561,7 +561,7 @@ const BATCH_SUMMARY_RULES = `你是严谨的剧情记忆整理员。材料消息
       "summary": "第 1 楼剧情摘要,见下方【摘要撰写规则】。",
       "timeStart": "本楼开始时的故事内时间(见下方【时间规则】)",
       "timeEnd": "本楼结束时的故事内时间(见下方【时间规则】)",
-      "tags": {"participants":["实际在场人物名"],"eventIds":[]}
+      "tags": {"participants":["实际在场人物名"],"mentioned":[],"concepts":[],"hooks":[],"eventIds":[]}
     }
     // … 第 2 楼、第 3 楼 …,直到第 {{floor_count}} 楼,每个元素结构同上,n 依次为 2、3、…
   ],
@@ -842,6 +842,7 @@ export function fmtProtagonist(protagonist: MemProtagonist): string {
     ? `${protagonist.age}${protagonist.ageTime ? `(记录于 ${protagonist.ageTime})` : ''}`
     : '';
   const rows: Array<[string, string | undefined]> = [
+    ['别名', protagonist.aliases?.join('、')],
     ['性别', protagonist.gender],
     ['年龄', age],
     ['身份', protagonist.identity],
@@ -1583,8 +1584,9 @@ export const QUERY_REWRITE_TAIL = `记住你的任务:
 - 严格按格式输出:一行 INTENT 加恰好5行查询。需要还原具体对话或连续经过时，可把其中一行的 Q: 换为 Q*:，否则都用 Q:。`;
 
 export const SUMMARY_TAG_PROTOCOL = `【摘要标签协议】
-每条摘要 JSON 增加 tags: {"participants":["本段实际在场人物的规范名字"],"eventIds":["关联事件的稳定ID"]}。
-人物只记录本段真实在场或直接参与当前通话/通信者，不把被提及、回忆、设定中的人算在场；同一人物沿用已有名字，不写代词。确定无人时 participants 为 []，不确定可以省略 participants。
+每条摘要在 summary 同级维护一个 tags 对象，例如 {"participants":["在场人物规范名"],"mentioned":[],"concepts":[],"hooks":[],"eventIds":[]}。tags 仅服务于本楼召回，不受长期状态字段的准入限制。旧模板也按本规则合并字段到同一个 tags。
+在场人物 participants 只记录本段真实在场或直接参与当前通话/通信者，不把被提及、回忆、设定中的人算在场；同一人物沿用已有名字，不写代词。确定无人时 participants 为 []，不确定可以省略 participants。
+逐楼核对下列三个字符串数组，只写本楼有依据的标签，不沿用上一楼的列表。mentioned 是本段明确提及但未在场的人，能用名册别名确定身份时写规范名，重名时不猜测。concepts 是能找回本段的具体事物、制度或约定。hooks 是已出现、可辨认的未决线索短语。每类选少量有区分度的词，如 "concepts":["紧急联系人"]、"hooks":["录屏缺失的十秒"]。没有证据就省略，不推测真相，不用“秘密”“伏笔”等泛词。
 事件只引用提供目录中的 ID；只有正文明确相关才标记，允许空数组。相同人物或地点不等于同一事件。eventIds 会由程序在摘要归档核验后自动加入对应事件链，无需另写同步字段或操作。只关联本段明确涉及的已有事件，不新建或合并事件，不改写概要或最新进展；程序保留人工解除关联的决定。
 计划/悬念与摘要的关联已停用，不输出 planIds、relatedLeafIds 或关联楼层号，即使旧模板要求也忽略。计划的实际变更仍单独写入 plans。
 不要输出 public，公开状态仅由用户手动设置。标签不写进 summary 正文。`;

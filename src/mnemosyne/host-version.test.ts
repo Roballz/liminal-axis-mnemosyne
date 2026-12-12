@@ -3,6 +3,22 @@ import { HostVersionMemo } from './host-version';
 
 afterEach(() => vi.restoreAllMocks());
 
+test('fresh message tuples reuse the host version but never mask live field or summary changes', () => {
+    const memo = new HostVersionMemo(), tags = { participants: ['甲'] }, summaries = [{ text: '旧' }];
+    const read = (token = 1, revision = 0) => memo.readHost('chat', [[token, tags]], summaries, revision);
+    const spy = vi.spyOn(JSON, 'stringify');
+    const first = read();
+    expect(read()).toBe(first);
+    expect(spy).toHaveBeenCalledTimes(1);
+    tags.participants[0] = '乙';
+    const edited = read();
+    expect(edited).not.toBe(first);
+    summaries[0].text = '新';
+    expect(read()).not.toBe(edited);
+    expect(read(2)).not.toBe(read(1));
+    expect(read(1, 1)).toBe(JSON.stringify(['chat', [[1, tags]], summaries, 1]));
+});
+
 test('unchanged large bodies reuse the JSON string while exact nested edits invalidate it', () => {
     const memo = new HostVersionMemo(), stringify = JSON.stringify;
     const value = ['scope', Array.from({ length: 300 }, (_, i) => [i, '甲'.repeat(2000), { delta: { x: 1 } }]), [], 1] as any[];

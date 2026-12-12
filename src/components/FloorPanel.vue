@@ -176,6 +176,7 @@ const protagonistTags = computed<Tag[]>(() => {
   const protagonist = d.value?.protagonist;
   if (!protagonist) return [];
   const labels: Record<keyof typeof protagonist, string> = {
+    aliases: '别名',
     gender: '性别',
     age: '年龄',
     ageTime: '年龄锚点',

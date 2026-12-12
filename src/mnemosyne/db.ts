@@ -30,6 +30,11 @@ export class Transaction {
         private readonly preservePhysicalWrites = false) { }
     collectStorageGarbage() { this.storageRefs?.collect(); }
     rebuildStorageReferences(data: Record<Store, Row[]>) { this.storageRefs?.rebuild(data); }
+    /** Stamp visible at the start of this transaction, including foreign writes. */
+    async writeStamp(): Promise<number> {
+        if (this.initialWriteStamp) return this.initialWriteStamp;
+        return (await request<{ stamp: number } | undefined>(this.native.objectStore(RETENTION_CONTROL_STORE).get('library-writes')))?.stamp ?? 0;
+    }
     async assertWriteStamp(expected: number) {
         check(this.initialWriteStamp && await this.initialWriteStamp === expected, '资料已改变，本次操作已撤销，请重试');
     }
@@ -308,8 +313,7 @@ export const freshLibraryName = () => `${DB_PREFIX}${id('lib')}`;
 
 /** Include the coordination store even when no archive stores are requested. */
 export async function libraryWriteStamp(lib: Library): Promise<number> {
-    return lib.transaction([], 'readonly', async tx =>
-        (await request<any>(tx.native.objectStore(RETENTION_CONTROL_STORE).get('library-writes')))?.stamp ?? 0);
+    return lib.transaction([], 'readonly', tx => tx.writeStamp());
 }
 export async function publishUnchangedLibrary(source: Library, stamp: number, publish: () => void) {
     return source.transaction([], 'readonly', async tx => {

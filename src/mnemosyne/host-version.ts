@@ -36,11 +36,35 @@ function same(value: unknown, saved: unknown): boolean {
     return keys.length === oldKeys.length && keys.every((key, index) => key === oldKeys[index] &&
         same((value as Record<string, unknown>)[key], (saved as Record<string, unknown>)[key]));
 }
+function sameMessageRows(messages: unknown[][], rows: unknown[]): boolean {
+    for (let i = 0; i < messages.length; i++) {
+        const row = messages[i], prior = rows[i];
+        if (!row || !Array.isArray(prior) || prior.length !== row.length) return false;
+        for (let j = 0; j < row.length; j++) {
+            if (!same(row[j], prior[j])) return false;
+        }
+    }
+    return true;
+}
 export class HostVersionMemo {
     private saved: unknown;
     private encoded: string | undefined;
+    // Only the outer list and message tuples are freshly built by hostVersion.
+    // Fields and summaries still belong to the host and need full comparison.
+    readHost(scope: string, messages: unknown[][], summaries: unknown, revision: number): string {
+        const old = this.saved;
+        if (this.encoded !== undefined && Array.isArray(old) && old.length === 4 &&
+            old[0] === scope && old[3] === revision && Array.isArray(old[1]) && old[1].length === messages.length &&
+            !('toJSON' in Array.prototype) && same(summaries, old[2])) {
+            if (sameMessageRows(messages, old[1])) return this.encoded;
+        }
+        return this.encode([scope, messages, summaries, revision]);
+    }
     read(value: unknown): string {
         if (this.encoded !== undefined && same(value, this.saved)) return this.encoded;
+        return this.encode(value);
+    }
+    private encode(value: unknown): string {
         try {
             const saved = snapshot(value);
             this.encoded = JSON.stringify(saved);

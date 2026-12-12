@@ -102,3 +102,27 @@ it('批量公开一次重算并保留标签，任一摘要改变时整批不写�
     expect(getLeaf(chat[0])?.tags).toMatchObject({ participants: ['甲'], planIds: ['plan:test#0'], eventIds: ['ev_test'] });
   } finally { vi.clearAllTimers(); vi.useRealTimers(); }
 });
+
+it('新召回字段可往返，旧标签仍有效；伏笔和人物提及独立于事件和在场名单', () => {
+  const old = { version: 1, planIds: [], eventIds: [] };
+  expect(validTags(old)).toBe(true);
+  expect(normalizeTags(old)).toEqual(old);
+  const tags = generatedTags({ participants: ['作家'], mentioned: ['访客', ' 访客 '],
+    hooks: ['消失的末页'], concepts: ['Ｘ１', 'X1'], eventIds: ['未知'] }, [], []);
+  expect(tags).toMatchObject({ participants: ['作家'], mentioned: ['访客'], hooks: ['消失的末页'], concepts: ['Ｘ１'], eventIds: [] });
+  expect(validTags(JSON.parse(JSON.stringify(tags)))).toBe(true);
+  expect(validTags({ ...tags, hooks: '不是数组' })).toBe(false);
+});
+
+it('人物别名随楼层重放，未提供沿用，显式空名单清除', () => {
+  const delta = finalizeDelta({ protagonist: { aliases: ['小蓝'] },
+    npcs: { add: [{ name: '林先生', aliases: ['老林', ' 老林 '] }] } }, []);
+  const update = finalizeDelta({ npcs: { update: [{ name: '林先生', title: '档案员' }] } }, []);
+  const clear = finalizeDelta({ protagonist: { aliases: [] }, npcs: { update: [{ name: '林先生', aliases: [] }] } }, []);
+  const chat = [delta, update, clear].map((d, i) => ({ mes: '合成正文', extra: { bbs_leaf: {
+    id: String(i), v: 1, createdAt: i, delta: d } } })) as STMessage[];
+  expect(deriveMemory(chat, 2).npcs[0].aliases).toEqual(['老林']);
+  expect(deriveMemory(chat, 2).protagonist.aliases).toEqual(['小蓝']);
+  expect(deriveMemory(chat).npcs[0].aliases).toEqual([]);
+  expect(deriveMemory(chat).protagonist.aliases).toEqual([]);
+});

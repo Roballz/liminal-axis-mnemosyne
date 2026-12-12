@@ -42,6 +42,7 @@ export function fmtNpcTiesContext(npcs: Pick<MemNpc, 'name' | 'ties'>[]): string
 }
 
 export interface NpcSummaryView extends NpcAffinity {
+  aliases?: string[];
   name: string;
   gender?: string;
   age?: string;
@@ -77,6 +78,7 @@ export function fmtNpcSummaryList(npcs: NpcSummaryView[]): string {
         : oneLine(n.location) ? ` [在:${oneLine(n.location)}]`
           : n.presence ? ' [所在不明]' : '';
       const tail: string[] = [];
+      if (n.aliases?.length) tail.push('别名:' + n.aliases.join('、'));
       if (oneLine(n.title)) tail.push(oneLine(n.title));
       if (oneLine(n.relation)) tail.push(`与主角:${oneLine(n.relation)}`);
       if (oneLine(n.ties)) tail.push(`人际:${oneLine(n.ties)}`);

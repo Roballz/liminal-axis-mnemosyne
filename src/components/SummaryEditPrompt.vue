@@ -51,6 +51,11 @@ async function saveRewrite(text: string) {
         <template v-if="prompt.draft && !prompt.followup">
           <label>{{ prompt.draft.level ? '总结正文' : '摘要正文' }}<textarea v-model="prompt.draft.text" rows="6" :disabled="prompt.busy"/></label>
           <label v-if="prompt.draft.level === 0">在场人物<input v-model="prompt.draft.participants" placeholder="多个人物用顿号分隔" :disabled="prompt.busy"/></label>
+          <details v-if="prompt.draft.level === 0"><summary>召回标签</summary>
+            <label>提及人物<input v-model="prompt.draft.mentioned" placeholder="多项用顿号分隔" :disabled="prompt.busy"/></label>
+            <label>概念／关键词<input v-model="prompt.draft.concepts" :disabled="prompt.busy"/></label>
+            <label>伏笔线索<input v-model="prompt.draft.hooks" :disabled="prompt.busy"/></label>
+          </details>
           <details v-if="prompt.draft.level === 0"><summary>从属事件链 · {{ prompt.draft.eventIds.map(id => names.get(id)).join('、') || '无' }}</summary>
             <input v-model="query" aria-label="搜索事件链" placeholder="搜索事件链" :disabled="prompt.busy"/>
             <p>移出成员会保留概要。若本楼是最新进展的来源，将同时撤下该条进展。</p>

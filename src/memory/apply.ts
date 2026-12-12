@@ -1,7 +1,7 @@
 import { TABLE_OUTPUT_KEY } from '@/mnemosyne/summary-tables';
 import { notifySummaryEdit } from '@/mnemosyne/summary-edit-signal';
 import { PLAN_TEXT_MAX_CHARS } from './limits';
-import { normalizeTags, shortText, resolvePlanRef, type SummaryTags } from './contextTags';
+import { normalizeTags, recallTerms, shortText, resolvePlanRef, type SummaryTags } from './contextTags';
 import { dailyInstalled, markManualSummaryEdit } from '@/mnemosyne/bridge';
 import { apiSettings } from '@/api/settings';
 import { getContext, setMessageText, type STMessage } from '@/st/context';
@@ -189,6 +189,7 @@ function cleanNpcDelta(raw: unknown): NpcDelta | null {
   if (!name) return null;
   return {
     name,
+    ...(Array.isArray(raw.aliases) ? { aliases: recallTerms(raw.aliases) } : {}),
     gender: optText(raw.gender),
     age: optText(raw.age),
     ageTime: optText(raw.ageTime),
@@ -283,6 +284,7 @@ function cleanLifeDetailUpdateList(v: unknown): (LifeDetailUpdate & { tier?: 'pi
 function cleanProtagonistDelta(raw: unknown): ProtagonistDelta | null {
   if (!isRecord(raw)) return null;
   const out: ProtagonistDelta = {};
+  if (Array.isArray(raw.aliases)) out.aliases = recallTerms(raw.aliases);
   for (const key of ['gender', 'age', 'ageTime', 'identity', 'appearance', 'outfit', 'condition'] as const) {
     const value = patchText(raw[key]);
     if (value !== undefined) out[key] = value;
@@ -828,6 +830,7 @@ function applyProtagonistState(target: BaibaiMemory['protagonist'], src: Protago
   for (const key of ['gender', 'identity', 'appearance', 'outfit', 'condition'] as const) {
     if (typeof src[key] === 'string') target[key] = src[key]!.trim() || undefined;
   }
+  if (src.aliases !== undefined) target.aliases = recallTerms(src.aliases);
   applyAge(target, src, storyTime);
 }
 
@@ -1194,7 +1197,7 @@ export function finalizeVarOps(raw: unknown): VarOp[] {
   return out;
 }
 
-function applyStoredDeltaTo(mem: BaibaiMemory, d: StoredDelta, leaf: { id: string; createdAt: number; time: string; tags?: SummaryTags }): void {
+function applyStoredDeltaTo(mem: BaibaiMemory, d: StoredDelta, leaf: { id: string; createdAt: number; time: string }): void {
   const t = leaf.createdAt;
   const logTime = leaf.time;
   const log = (kind: ItemLogEntry['kind'], name: string, from?: number, to?: number): void => {
@@ -1318,6 +1321,7 @@ function applyStoredDeltaTo(mem: BaibaiMemory, d: StoredDelta, leaf: { id: strin
         // 即时层(outfit/condition/important)仍直接覆盖(它本就是当前快照),再施加位置。
         // 年龄同为「仅填空」:重复 add 多是复述旧信息,若覆盖会把锚点错误刷新到当前时间(冻龄);
         // 真正的年龄变化(过生日/纠正)走 update。
+        if (add.aliases?.length) ex.aliases = recallTerms([...(ex.aliases ?? []), ...add.aliases]);
         if (add.gender && !ex.gender) ex.gender = add.gender.trim();
         if (add.age && !ex.age) applyAge(ex, add, npcTime);
         if (add.relation && !ex.relation) ex.relation = add.relation.trim();
@@ -1333,6 +1337,7 @@ function applyStoredDeltaTo(mem: BaibaiMemory, d: StoredDelta, leaf: { id: strin
         const npc: BaibaiMemory['npcs'][number] = {
           id,
           name: add.name.trim(),
+          ...(add.aliases?.length ? { aliases: recallTerms(add.aliases) } : {}),
           gender: add.gender?.trim() || undefined,
           relation: add.relation?.trim() || undefined,
           ties: add.ties?.trim() || undefined,
@@ -1368,6 +1373,7 @@ function applyStoredDeltaTo(mem: BaibaiMemory, d: StoredDelta, leaf: { id: strin
         };
         mem.npcs.push(n);
       }
+      if (upd.aliases !== undefined) n.aliases = recallTerms(upd.aliases);
       if (upd.gender) n.gender = upd.gender.trim();
       applyAge(n, upd, npcTime); // 年龄覆盖 + 锚点自动刷新(过生日/纠正)
       if (upd.relation) n.relation = upd.relation.trim();
@@ -1509,7 +1515,7 @@ export function deriveMemory(
     const leaf = getLeaf(chat[i])!;
     // 日志用「故事内时间」:结束时间优先(本段最后时刻),缺则起始,再缺旧 timeLabel,最后空串
     const time = optText(leaf.timeEnd) || optText(leaf.timeStart) || optText(leaf.timeLabel) || '';
-    applyStoredDeltaTo(mem, leaf.delta, { id: leaf.id, createdAt: leaf.createdAt, time, tags: normalizeTags(leaf.tags) });
+    applyStoredDeltaTo(mem, leaf.delta, { id: leaf.id, createdAt: leaf.createdAt, time });
   }
   // 只留最近若干条变动(注入/喂模型够用即可,省 token)
   if (mem.itemLog.length > ITEM_LOG_KEEP) mem.itemLog = mem.itemLog.slice(-ITEM_LOG_KEEP);
@@ -2014,6 +2020,7 @@ export function editItem(
 /** 手动新增一个 NPC。无有效叶子返回 false。 */
 export function upsertNpc(
   fields: NpcAffinity & {
+    aliases?: string[];
     name: string;
     gender?: string;
     age?: string;
@@ -2035,6 +2042,7 @@ export function upsertNpc(
     npcs: {
       add: [{
         name,
+        aliases: fields.aliases,
         gender: fields.gender?.trim() || undefined,
         age: fields.age?.trim() || undefined,
         relation: fields.relation?.trim() || undefined,
@@ -2065,6 +2073,7 @@ export function upsertNpc(
 export function editNpc(
   oldName: string,
   patch: NpcAffinity & {
+    aliases?: string[];
     name?: string;
     gender?: string;
     age?: string;
@@ -2106,7 +2115,8 @@ export function editNpc(
   const affinity: NpcAffinity = {};
   if (prev && norm(newName) !== norm(oldName)) applyNpcAffinity(affinity, prev);
   applyNpcAffinity(affinity, patch);
-  const fields = { gender, age, ageTime, relation, ties, title, desc, personality, outfit, condition, important, follow, location, ...affinity };
+  const aliases = patch.aliases ?? (norm(newName) !== norm(oldName) ? prev?.aliases : undefined);
+  const fields = { aliases, gender, age, ageTime, relation, ties, title, desc, personality, outfit, condition, important, follow, location, ...affinity };
   if (norm(newName) !== norm(oldName)) {
     return appendOpToLatestLeaf({
       npcs: { remove: [oldName], add: [{ name: newName, ...fields }] },

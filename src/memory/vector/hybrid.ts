@@ -7,6 +7,9 @@ export interface HybridHit extends Omit<VecHit, 'similarity'> {
   tags?: SummaryTags;
   neighborOfFloor?: number;
   bm25Score?: number;
+  localReasons?: string[];
+  vectorRank?: number;
+  localRank?: number;
   rrfScore?: number;
 }
 export interface RankedHit extends HybridHit { rerankScore: number | null; rerankFallback?: boolean }
@@ -38,7 +41,7 @@ export const candidateKey = (hit: Pick<HybridHit, 'scope' | 'leafId'>): string =
 /** 向量多 Query 已在存储层 max 融合，这里只融合向量/BM25 两张榜，k 固定 60。 */
 export function fuseCandidates(vector: HybridHit[], lexical: HybridHit[], limit: number): HybridHit[] {
   const merged = new Map<string, HybridHit>();
-  for (const list of [vector, lexical]) {
+  for (const [lane, list] of [vector, lexical].entries()) {
     const seen = new Set<string>();
     let rank = 0;
     for (const hit of list) {
@@ -47,9 +50,10 @@ export function fuseCandidates(vector: HybridHit[], lexical: HybridHit[], limit:
       seen.add(key);
       const previous = merged.get(key);
       const score = 1 / (60 + ++rank);
+      const ranks = lane === 0 ? { vectorRank: rank } : { localRank: rank };
       merged.set(key, previous
-        ? { ...previous, bm25Score: hit.bm25Score ?? previous.bm25Score, rrfScore: (previous.rrfScore || 0) + score }
-        : { ...hit, rrfScore: score });
+        ? { ...previous, ...ranks, bm25Score: hit.bm25Score ?? previous.bm25Score, rrfScore: (previous.rrfScore || 0) + score }
+        : { ...hit, ...ranks, rrfScore: score });
     }
   }
   return [...merged.values()].sort((a, b) => b.rrfScore! - a.rrfScore!).slice(0, limit);
