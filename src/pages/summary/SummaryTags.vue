@@ -5,6 +5,7 @@ import { SUMMARY_CTX } from './ctx';
 import ModalMask from '@/components/ModalMask.vue';
 import { getContext } from '@/st/context';
 import { toast } from '@/st/toast';
+import { afterDialogClose } from '@/st/dialog-paint';
 import { getLeaf, editLeafTags } from '@/memory/apply';
 import { derivedMeta } from '@/memory/store';
 import { normalizeTags, splitTerms, type EventHint, type SummaryTags } from '@/memory/contextTags';
@@ -75,7 +76,7 @@ async function togglePublic() {
   finally { busy.value = false; }
 }
 async function save() {
-  if (expectedHost !== hostVersion()) { toast('聊天或摘要已改变，请重新打开编辑窗口', 'warning'); return; }
+  if (busy.value || !opened.value) return;
   if (publicOnly.value && !reason.value.trim()) return;
   const membershipChanged = initialEventIds.size !== eventIds.value.length || eventIds.value.some(id => !initialEventIds.has(id));
   const next: SummaryTags = publicOnly.value
@@ -86,8 +87,13 @@ async function save() {
       ...(hooks.value || tags.value?.hooks ? { hooks: splitTerms(hooks.value) } : {}),
       planIds: tags.value?.planIds ?? [], eventIds: membershipChanged ? eventIds.value : tags.value?.eventIds ?? [], ...(tags.value?.public ? { public: tags.value.public } : {}) };
   busy.value = true;
+  const chat = getContext()?.chat, leafId = props.leafId, floor = props.floor;
+  opened.value = false;
   let membershipSaved = false;
   try {
+    await afterDialogClose();
+    if (chat !== getContext()?.chat || leafId !== props.leafId || props.floor !== floor || expectedHost !== hostVersion())
+      throw new Error('聊天或摘要已改变，请重新打开编辑窗口');
     if (editor && !publicOnly.value) {
       const session = editor;
       if (session.lib !== await activeLibrary() || !await dailyCurrent(session.view, session.host, session.generation)) throw new Error('事件已改变，请重新打开');
@@ -98,11 +104,15 @@ async function save() {
         await refreshDailyTables();
       }
     }
-    if (expectedHost !== hostVersion()) throw new Error('摘要已改变，请重新打开');
+    if (chat !== getContext()?.chat || leafId !== props.leafId || props.floor !== floor || expectedHost !== hostVersion())
+      throw new Error('摘要已改变，请重新打开');
     if (JSON.stringify(normalizeTags(next)) !== JSON.stringify(tags.value)) await persist(next);
     opened.value = false;
   }
-  catch (error) { toast(`${membershipSaved ? '事件关联已保存；标签未完成：' : ''}${(error as Error).message}`, 'warning'); }
+  catch (error) {
+    if (!membershipSaved && chat === getContext()?.chat && expectedHost === hostVersion() && props.leafId === leafId) opened.value = true;
+    toast(`${membershipSaved ? '事件关联已保存；标签未完成：' : ''}${(error as Error).message}`, 'warning', true);
+  }
   finally { busy.value = false; }
 }
 </script>
@@ -116,7 +126,7 @@ async function save() {
     <button class="bbs-tag-public" type="button" :class="{ 'is-on': tags?.public }" :aria-pressed="!!tags?.public" :title="tags?.public?.reason || '标为公开并填写原因'" :disabled="busy" @click.stop="togglePublic">公开</button>
   </div>
   <FloorEventAction :floor="floor" :leaf-id="leafId" compact />
-  <ModalMask :open="opened" @close="opened = false">
+  <ModalMask v-if="opened" open @close="opened = false">
     <div class="bbs-modal bbs-tags-modal" role="dialog" aria-modal="true" :aria-label="publicOnly ? '公开理由' : '编辑摘要标签'" @click.stop>
       <header class="bbs-modal-head"><strong>{{ publicOnly ? '公开理由' : '摘要标签' }}</strong><button class="bbs-btn" @click="opened = false">关闭</button></header>
       <template v-if="publicOnly">

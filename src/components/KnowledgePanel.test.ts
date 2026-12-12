@@ -8,12 +8,17 @@ const mocks = vi.hoisted(() => ({ database: 'synthetic-db', files: [] as Knowled
   import: vi.fn(), read: vi.fn(), clear: vi.fn(), remove: vi.fn(), enable: vi.fn() }));
 vi.mock('@/memory/vector/scope', () => ({ currentVectorDb: () => mocks.database }));
 vi.mock('@/memory/vector/recall', () => ({ clearRecallInjection: mocks.clear }));
-vi.mock('@/memory/vector/knowledge', () => ({
-  knowledgeDebug: { status: '', hits: [] }, embeddingIdentity: () => 'profile',
-  listKnowledge: mocks.list, editKnowledge: mocks.edit, importKnowledge: mocks.import, readKnowledgeSource: mocks.read,
-  deleteKnowledge: mocks.remove, setKnowledgeEnabled: mocks.enable,
-  knowledgeText: (file: KnowledgeFile) => file.sourceText ?? file.chunks.join(`\n${file.delimiter}\n`),
-}));
+vi.mock('@/memory/vector/knowledge', async () => {
+  const vue = await import('vue');
+  return {
+    knowledgeProgress: vue.shallowReactive(new Map<string, number>()), knowledgeIndexResult: vue.shallowRef(),
+    knowledgeDebug: { status: '', hits: [] }, embeddingIdentity: () => 'profile',
+    listKnowledge: mocks.list, saveKnowledgeEdit: mocks.edit, importKnowledge: mocks.import, readKnowledgeSource: mocks.read,
+    deleteKnowledge: mocks.remove, setKnowledgeEnabled: mocks.enable,
+    knowledgeText: (file: KnowledgeFile) => file.sourceText ?? file.chunks.join(`\n${file.delimiter}\n`),
+  };
+});
+import { knowledgeProgress, knowledgeIndexResult } from '@/memory/vector/knowledge';
 vi.mock('./ModalMask.vue', () => ({ default: defineComponent({ props: ['open'], setup: (props, { slots }) => () => props.open ? h('div', slots.default?.()) : null }) }));
 import Panel from './KnowledgePanel.vue';
 import { apiSettings } from '@/api/settings';
@@ -47,12 +52,13 @@ async function open(root: Node) { await button(root, '编辑').props.onClick({ c
 const submit = (root: Node) => form(root).props.onSubmit({ preventDefault: vi.fn() });
 const raw = '  # 合成原文\r\n\r\n===\r\n BB \r\n';
 beforeEach(() => {
+  knowledgeProgress.clear(); knowledgeIndexResult.value = undefined;
   mocks.database = 'synthetic-db';
   mocks.files = [{ id: 'doc', database: mocks.database, name: 'synthetic.md', delimiter: '===', chunks: ['# 合成原文', 'BB'],
     sourceVersion: 1, sourceText: raw, enabled: true, embedding: 'profile', revision: 'r1' }];
   mocks.list.mockReset().mockImplementation(async () => mocks.files);
   mocks.edit.mockReset().mockImplementation(async (file: KnowledgeFile, sourceText: string) => {
-    mocks.files = [{ ...file, sourceText, revision: 'r2', embedding: 'profile', indexError: '' }]; return mocks.files[0];
+    mocks.files = [{ ...file, sourceText, revision: 'r2', vectorRevision: 'v2', embedding: sourceText === file.sourceText && file.embedding ? 'profile' : '', indexError: '' }]; return mocks.files[0];
   });
   mocks.import.mockReset().mockResolvedValue(mocks.files[0]); mocks.read.mockReset().mockResolvedValue({ text: raw, chunks: ['# 合成原文', 'BB'] });
   mocks.clear.mockClear(); mocks.remove.mockReset(); mocks.enable.mockReset();
@@ -82,31 +88,60 @@ test('旧版文档使用分隔符还原全文并明确提示不是原始空白�
   expect(text(root)).toContain('原始空白和换行格式无法恢复');
 });
 
-test('保存全文而非预览块，完成后关闭弹窗且清除召回注入', async () => {
-  const { root } = await mount(); await open(root);
-  const edited = 'BB\n===\n第三块'; field(root).props['onUpdate:modelValue'](edited); await flush();
+test('正文提交后关窗，进度只在对应卡片显示，切页回来继续，失败保留正文供重试', async () => {
+  const first = await mount(); await open(first.root);
+  const edited = 'BB\n===\n第三块';
+  field(first.root).props['onUpdate:modelValue'](edited); await flush();
+  knowledgeProgress.set('v2', 0);
+  await submit(first.root); await flush();
+  expect(mocks.edit).toHaveBeenCalledWith(expect.objectContaining({ id: 'doc', database: 'synthetic-db', delimiter: '===' }), edited);
+  expect(form(first.root)).toBeUndefined(); expect(mocks.clear).toHaveBeenCalled();
+  expect(text(first.root)).toContain('Embedding 0/2'); expect(mocks.list).toHaveBeenCalledTimes(1);
+  first.app.unmount(); apps.splice(apps.indexOf(first.app), 1);
+  mocks.files.push({ ...mocks.files[0], id: 'other', vectorRevision: 'v3', embedding: 'profile' });
+  const { root } = await mount(); knowledgeProgress.set('v2', 1); await flush();
+  expect(text(root).match(/Embedding 1\/2/g)).toHaveLength(1);
+  expect(button(root, '编辑').props.disabled).toBe(false);
+  knowledgeIndexResult.value = { ...mocks.files[0], chunkCount: 2, revision: 'failed', indexError: 'service failed' };
+  knowledgeProgress.delete('v2'); await flush();
+  expect(text(root)).toContain('向量化失败'); expect(text(root)).toContain('service failed');
+  expect(form(root)).toBeUndefined();
+  await open(root); expect(field(root).props.value).toBe(edited);
   await submit(root); await flush();
-  expect(mocks.edit).toHaveBeenCalledWith(expect.objectContaining({ id: 'doc', database: 'synthetic-db', delimiter: '===' }), edited, expect.any(AbortSignal), expect.any(Function));
-  expect(form(root)).toBeUndefined(); expect(text(root)).toContain('正文已保存并完成重新向量化'); expect(mocks.clear).toHaveBeenCalled();
+  expect(mocks.edit.mock.calls[1][0]).toMatchObject({ revision: 'failed', embedding: '' });
+  expect(form(root)).toBeUndefined(); expect(text(root)).not.toContain('service failed');
 });
 
-test('保存期间禁止重复提交或取消，失败保留草稿和准确版本供重试，不假报成功', async () => {
+test('旧向量任务不能改新卡片，完成当前版本不能抹掉正在编辑的草稿', async () => {
+  mocks.files[0] = { ...mocks.files[0], embedding: '', vectorRevision: 'new' };
+  knowledgeProgress.set('new', 0);
+  const { root } = await mount(); await open(root);
+  field(root).props['onUpdate:modelValue']('下一版'); await flush();
+  knowledgeIndexResult.value = { ...mocks.files[0], chunkCount: 2, vectorRevision: 'old', indexError: '迟到的错误' };
+  await flush(); expect(text(root)).not.toContain('迟到的错误');
+  knowledgeIndexResult.value = { ...mocks.files[0], chunkCount: 2, revision: 'complete', embedding: 'profile' };
+  knowledgeProgress.delete('new'); await flush();
+  expect(field(root).props.value).toBe('下一版');
+  expect(text(root)).not.toContain('向量化未完成');
+  await submit(root); await flush();
+  expect(mocks.edit).toHaveBeenCalledWith(expect.objectContaining({ revision: 'complete' }), '下一版');
+  expect(mocks.list).toHaveBeenCalledOnce();
+});
+
+test('正文写入期间拒绝重复提交，写入失败保留草稿不关闭', async () => {
   let fail!: (e: Error) => void;
-  mocks.edit.mockImplementationOnce(async (file: KnowledgeFile, sourceText: string) => {
-    mocks.files = [{ ...file, sourceText, embedding: '', revision: 'failed', indexError: 'service failed' }];
-    return new Promise((_, reject) => { fail = reject; });
-  });
+  mocks.edit.mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }));
   const { root } = await mount(); await open(root);
   field(root).props['onUpdate:modelValue']('BB 修改'); await flush();
   const saving = submit(root); await flush();
   expect(button(root, '取消').props.disabled).toBe(true); expect(field(root).props.disabled).toBe(true);
   button(root, '取消').props.onClick(); await submit(root); expect(mocks.edit).toHaveBeenCalledOnce();
-  fail(new Error('service failed')); await saving; await flush();
-  expect(field(root).props.value).toBe('BB 修改'); expect(text(root)).toContain('保存或向量化未完成');
-  expect(text(root)).not.toContain('正文已保存并完成重新向量化'); expect(button(root, '取消').props.disabled).toBe(false);
+  fail(new Error('storage failed')); await saving; await flush();
+  expect(field(root).props.value).toBe('BB 修改'); expect(text(root)).toContain('正文保存失败');
+  expect(mocks.clear).not.toHaveBeenCalled(); expect(button(root, '取消').props.disabled).toBe(false);
   await submit(root); await flush();
-  expect(mocks.edit.mock.calls[1][0]).toMatchObject({ revision: 'failed', embedding: '' });
-  expect(form(root)).toBeUndefined(); expect(text(root)).not.toContain('service failed');
+  expect(mocks.edit.mock.calls[1][0]).toMatchObject({ revision: 'r1', embedding: 'profile' });
+  expect(form(root)).toBeUndefined(); expect(text(root)).not.toContain('storage failed');
 });
 
 test('无变更保存说明不重新向量化，切换角色后拒绝保存到错误角色', async () => {

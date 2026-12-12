@@ -43,7 +43,7 @@ async function saveRewrite(text: string) {
 <template>
   <EventResponseReview v-if="prompt.open && result" :review="result" :busy="prompt.busy" :save-error="prompt.error"
     @cancel="result = null; prompt.error = ''" @confirm="saveRewrite"/>
-  <ModalMask v-else :open="prompt.open" top-layer @close="!prompt.busy && deferSummaryEdit()">
+  <ModalMask v-else-if="prompt.open" open top-layer @close="!prompt.busy && deferSummaryEdit()">
     <section class="mn-dialog mn-edit-prompt" role="dialog" aria-modal="true" aria-label="编辑后处理摘要" @keydown.esc="!prompt.busy && deferSummaryEdit()">
       <header><h3>{{ prompt.followup ? '更新事件链概要' : prompt.draft ? '修订' + (prompt.draft.level ? '总结' : '摘要') : '编辑后处理摘要' }}</h3>
         <p v-if="prompt.draft">{{ prompt.draft.label }}<span v-if="prompt.total > 1"> · {{ prompt.step }}/{{ prompt.total }}</span></p></header>

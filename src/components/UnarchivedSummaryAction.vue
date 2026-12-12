@@ -22,7 +22,7 @@ async function confirm() {
 </script>
 <template>
   <button class="bbs-btn" type="button" :disabled="busy || disabled" @click.stop="preview = item">核对并归档</button>
-  <ModalMask v-if="preview" :open="true" @close="preview = null">
+  <ModalMask v-if="preview && !busy" :open="true" @close="preview = null">
     <section class="bbs-modal" role="dialog" aria-modal="true" aria-label="核对并归档摘要" @click.stop>
       <header class="bbs-modal-head"><strong>核对 #{{ preview.floor }} 楼摘要</strong></header>
       <div class="mn-archive-preview">

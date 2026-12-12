@@ -9,6 +9,8 @@ import { higherRevisionSteps, type SummaryRevisionStep } from './summary-edit-pl
 import { getLeaf, saveLeafCorrection, editSummary } from '@/memory/apply';
 import { normalizeTags, recallFields, splitTerms, type SummaryTags, type EventHint } from '@/memory/contextTags';
 import { getContext } from '@/st/context';
+import { afterDialogClose } from '@/st/dialog-paint';
+import { toast } from '@/st/toast';
 import { activeLibrary } from './db';
 import { keepSummaries } from './canonical';
 import { dailyState, dailyCurrent, hostScope, hostVersion, scheduleDaily, syncDaily, syncedEditReview,
@@ -115,7 +117,7 @@ export async function prepareHigherSummaryReview(hostId: string) {
 }
 
 export async function resolveSummaryEdit(action: 'keep' | 'update' | 'later') {
-    if (action === 'later') { deferSummaryEdit(); return; }
+    if (action === 'later') { if (!summaryEditPrompt.busy) deferSummaryEdit(); return; }
     if (summaryEditPrompt.busy || engineState.running || !pending || !summaryEditPrompt.draft) return;
     const session = pending, run = ticket, scope = hostScope(), draft = summaryEditPrompt.draft;
     let host = session.host, generation = session.generation, view = session.view, validity = session.validity;
@@ -123,14 +125,24 @@ export async function resolveSummaryEdit(action: 'keep' | 'update' | 'later') {
     const guard = () => live() && host === hostVersion() && generation === dailyState.generation;
     const checkCurrent = async () => check(session.lib === await activeLibrary() && await dailyCurrent(view, host, generation) && guard(),
         '聊天、事件或摘要已改变，请重新核对');
+    const checkSession = () => check(live(), '聊天或修订已改变，请核对保存结果');
     const refresh = async (synced?: CapturedView) => {
+        checkSession();
         unfinished = { host, generation };
         const next = await syncedEditReview(synced ?? await syncDaily());
         check(next && guard() && next.lib === session.lib && next.view.branch.id === session.view.branch.id, '聊天或摘要已改变，请重新核对');
         view = next.view; validity = next.validity; pending = next; unfinished = undefined;
     };
+    const saving = action === 'keep' && !!draft.text.trim();
     summaryEditPrompt.busy = true; summaryEditPrompt.error = '';
     try {
+        if (saving) {
+            // Hide only the UI. The session still owns its draft, exact source
+            // guards and retry state until every write for this step settles.
+            summaryEditPrompt.open = false;
+            await afterDialogClose();
+            checkSession();
+        }
         if (unfinished) {
             host = unfinished.host; generation = unfinished.generation;
             check(guard(), '聊天或摘要已改变，请重新核对');
@@ -156,6 +168,7 @@ export async function resolveSummaryEdit(action: 'keep' | 'update' | 'later') {
             check(leaf?.id === draft.hostId, '当前楼层的摘要已改变');
             if (originalUnarchived) {
                 const archived = await confirmUnarchivedSummary(originalUnarchived, guard);
+                checkSession();
                 originalUnarchived = undefined;
                 await refresh(archived);
             }
@@ -196,11 +209,13 @@ export async function resolveSummaryEdit(action: 'keep' | 'update' | 'later') {
         // Approving this item must never approve any ancestor. Each later step is explicit.
         if (approvedStep !== draft.hostId && current && (draft.level > 0 || needsConfirmation(validity.get(current.id)))) {
             await keepSummaries(session.lib, view, [current.id], guard, validity, undefined, true);
+            checkSession();
             approvedStep = draft.hostId;
             await refresh();
         } else if (approvedStep !== draft.hostId && !current && draft.level > 0) {
             const summary = summaries.get(draft.hostId)!;
             await keepSummaries(session.lib, view, [], guard, validity, { scope, hosts: [higherHostMemory(summary)] }, true);
+            checkSession();
             approvedStep = draft.hostId;
             await refresh();
         }
@@ -212,17 +227,24 @@ export async function resolveSummaryEdit(action: 'keep' | 'update' | 'later') {
             check(links.length === originalLinks.length && links.every(link => originalLinks.includes(link.id)),
                 '本楼的事件关联在编辑期间改变，请重新核对');
             await saveMemberships(session.lib, view, { mode: 'replace', memories: [current.id], eventIds: [...draft.eventIds], retainOverview: true }, guard);
+            checkSession();
             originalLinks = [...draft.eventIds];
             await refresh();
         }
-        if (!guard()) return;
+        check(guard(), '聊天或摘要已改变，请核对保存结果');
         if (++cursor < steps.length) loadStep();
         else if (rewrittenEvents.size) {
-            Object.assign(summaryEditPrompt, { followup: true, draft: null, count: 0, affected: [], hasNext: false,
+            Object.assign(summaryEditPrompt, { open: true, followup: true, draft: null, count: 0, affected: [], hasNext: false,
                 progress: '摘要与相关总结已保存。可按需重新生成事件链概要，也可保留现有概要。', remainingEvents: [...rewrittenEvents] });
         } else deferSummaryEdit();
-    } catch (e) { if (run === ticket) summaryEditPrompt.error = (e as Error).message; }
-    finally { summaryEditPrompt.busy = false; }
+    } catch (e) {
+        if (run === ticket) {
+            summaryEditPrompt.error = (e as Error).message;
+            summaryEditPrompt.progress = '';
+            if (saving && live()) summaryEditPrompt.open = true;
+        }
+        if (saving && !live()) toast('原修订已中断，请核对保存结果', 'warning');
+    } finally { summaryEditPrompt.busy = false; }
 }
 
 export function editEventGuard() {

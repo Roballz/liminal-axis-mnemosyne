@@ -146,6 +146,7 @@ test('retrying a projection-read failure does not confirm the same step twice', 
     const writes = vi.spyOn(canonical, 'keepSummaries');
     vi.spyOn(bridge, 'syncedEditReview').mockImplementationOnce(async () => { throw new Error('模拟读取失败'); });
     await resolveSummaryEdit('keep');
+    expect(summaryEditPrompt.open).toBe(true);
     expect(summaryEditPrompt.error).toBe('模拟读取失败');
     expect(summaryEditPrompt.draft?.hostId).toBe('l1');
     expect(writes).toHaveBeenCalledTimes(1);
@@ -167,4 +168,37 @@ test('explicit pending review works with automatic popups disabled and starts at
     await resolveSummaryEdit('keep');
     expect(summaryEditPrompt.open).toBe(false);
     expect(api.apiSettings.summaryEditPromptEnabled).toBe(false);
+});
+
+test('修订点保存立即收起，后台归档受阻不重复提交，完成后只打开下一项', async () => {
+    await prepareSummaryEditPrompt(1);
+    expect(summaryEditPrompt.draft?.hostId).toBe('leaf');
+    summaryEditPrompt.draft!.text = '人工确认的摘要';
+    let release!: () => void;
+    const blocked = new Promise<void>(resolve => { release = resolve; });
+    const save = vi.mocked(ctx.saveChat).mockImplementationOnce(async () => { await blocked; });
+    const before = save.mock.calls.length;
+    const job = resolveSummaryEdit('keep');
+    expect(summaryEditPrompt).toMatchObject({ open: false, busy: true });
+    try {
+        await vi.waitFor(() => expect(save.mock.calls.length).toBeGreaterThan(before));
+        await resolveSummaryEdit('keep');
+        expect(summaryEditPrompt).toMatchObject({ open: false, busy: true, step: 1 });
+    } finally { release(); await job; }
+    expect(summaryEditPrompt.error).toBe('');
+    expect(summaryEditPrompt).toMatchObject({ open: true, busy: false, draft: { hostId: 'l1' } });
+    expect(ctx.chat[1].extra!.bbs_leaf?.text).toBe('人工确认的摘要');
+});
+
+test('后台检查失败恢复草稿，切换聊天后不写入也不在新聊天弹出', async () => {
+    await prepareSummaryEditPrompt(1);
+    summaryEditPrompt.draft!.text = '尚未提交的摘要';
+    vi.spyOn(bridge, 'dailyCurrent').mockRejectedValueOnce(new Error('暂时无法读取'));
+    await resolveSummaryEdit('keep');
+    expect(summaryEditPrompt).toMatchObject({ open: true, error: '暂时无法读取', draft: { text: '尚未提交的摘要' } });
+    const save = resolveSummaryEdit('keep');
+    ctx.getCurrentChatId = () => 'other';
+    await save;
+    expect(summaryEditPrompt.open).toBe(false);
+    expect(ctx.chat[1].extra!.bbs_leaf?.text).toBe('本条摘要');
 });

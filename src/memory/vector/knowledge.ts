@@ -1,4 +1,4 @@
-import { reactive } from 'vue';
+import { reactive, shallowReactive, shallowRef } from 'vue';
 import { resolveVectorModel } from '@/api/settings';
 import { embedTexts, encodeFloat32Base64 } from './embed';
 import { localStore } from './store';
@@ -135,7 +135,7 @@ async function mutate(file: KnowledgeFile, change: (current: KnowledgeFile) => K
     const current = await requestResult<KnowledgeFile | undefined>(tx.objectStore(FILES).get(file.id));
     if (!current || current.database !== file.database) throw new Error('知识库文件已删除或角色不匹配，请刷新');
     const next = change(current);
-    await writeFile(tx, next, current);
+    if (next !== current) await writeFile(tx, next, current);
     return next;
   });
   invalidateRecallCache();
@@ -232,9 +232,12 @@ export async function importKnowledge(database: string, name: string, delimiter:
   }
 }
 
-/** Save text first, invalidate old recall immediately, then publish only this edit's complete vector scope. */
-export async function editKnowledge(file: KnowledgeFile, text: string, signal?: AbortSignal,
-  progress?: (done: number) => void): Promise<KnowledgeFile> {
+// Edit jobs outlive the settings panel. The key is unique to one persisted
+// revision, so a late batch cannot update a newer edit of the same document.
+export const knowledgeProgress = shallowReactive(new Map<string, number>());
+export const knowledgeIndexResult = shallowRef<KnowledgeMetadata>();
+
+async function persistEdit(file: KnowledgeFile, text: string, signal?: AbortSignal) {
   const chunks = validateText(text, file.delimiter), identity = embeddingIdentity();
   signal?.throwIfAborted();
   let changed = false;
@@ -245,7 +248,32 @@ export async function editKnowledge(file: KnowledgeFile, text: string, signal?: 
     return { ...current, sourceVersion: 1, sourceText: text, chunks, embedding: '',
       vectorRevision: newId(), revision: newId(), indexError: '' };
   }))!;
+  return { pending, changed, identity };
+}
+
+/** Wait for the text transaction only. Publishing a complete vector scope is
+ * independent of the lifetime of the dialog and its import cancellation signal. */
+export async function saveKnowledgeEdit(file: KnowledgeFile, text: string): Promise<KnowledgeFile> {
+  const { pending, changed, identity } = await persistEdit(file, text);
   if (!changed) return pending;
+  const key = pending.vectorRevision!;
+  knowledgeProgress.set(key, 0);
+  const publish = (row: KnowledgeFile) => { knowledgeIndexResult.value = metadataOf(row); };
+  void indexEdit(file, pending, identity, undefined, done => knowledgeProgress.set(key, done), publish)
+    .then(publish, () => { /* indexEdit already reported the failure on this revision. */ })
+    .finally(() => knowledgeProgress.delete(key));
+  return pending;
+}
+
+/** Callers that require a ready index can still wait for the full operation. */
+export async function editKnowledge(file: KnowledgeFile, text: string, signal?: AbortSignal,
+  progress?: (done: number) => void): Promise<KnowledgeFile> {
+  const { pending, changed, identity } = await persistEdit(file, text, signal);
+  return changed ? indexEdit(file, pending, identity, signal, progress) : pending;
+}
+
+async function indexEdit(file: KnowledgeFile, pending: KnowledgeFile, identity: string,
+  signal?: AbortSignal, progress?: (done: number) => void, onFailure?: (file: KnowledgeFile) => void): Promise<KnowledgeFile> {
   const assertCurrent = (current?: KnowledgeFile | KnowledgeMetadata) => {
     if (!current || current.database !== pending.database || current.vectorRevision !== pending.vectorRevision) throw new Error('此次编辑已被更新操作取代，请刷新');
   };
@@ -262,10 +290,11 @@ export async function editKnowledge(file: KnowledgeFile, text: string, signal?: 
     }))!;
   } catch (error) {
     await localStore.clearScope(file.database, knowledgeScope(pending)).catch(() => {});
-    await mutate(pending, current => {
+    const failed = await mutate(pending, current => {
       assertCurrent(current);
       return { ...current, embedding: '', revision: newId(), indexError: String(error) };
-    }).catch(() => {}); // Never recreate a deleted file or replace a newer edit with an old error.
+    }).catch(() => undefined); // Never recreate a deleted file or replace a newer edit with an old error.
+    onFailure?.(failed ?? { ...pending, indexError: String(error) });
     throw error;
   }
 }

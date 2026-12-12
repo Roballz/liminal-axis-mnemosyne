@@ -16,6 +16,7 @@ import { derivedMeta, memory, recomputeDerived } from '@/memory/store';
 import type { SceneFocus } from '@/memory/types';
 import { getContext } from '@/st/context';
 import { toast } from '@/st/toast';
+import { afterDialogClose } from '@/st/dialog-paint';
 import { computed, nextTick, onMounted, onUnmounted, provide, ref, shallowRef, watch } from 'vue';
 import SummaryNode from './SummaryNode.vue';
 import SummaryCardBody from './SummaryCardBody.vue';
@@ -808,9 +809,10 @@ async function onDelete(r: SummaryRow) {
  * nested = 该节点已被某条总结收纳:编辑它不影响上层总结文本(总结只压快照),
  * 弹窗里提示用户「上层总结不会跟着变」,免得改完发现总结里旧信息还在、以为没保存上。 */
 type Editing =
-  | { kind: 'leaf'; msgIndex: number; text: string; timeStart: string; timeEnd: string; nested: boolean }
+  | { kind: 'leaf'; id: string; msgIndex: number; text: string; timeStart: string; timeEnd: string; nested: boolean }
   | { kind: 'comp'; compId: string; level: number; text: string; imported: boolean; nested: boolean };
 const editing = ref<Editing | null>(null);
+let applyingEdit = false;
 
 /** 该 id 是否已被任何总结的 childIds 收纳(= 展开视图里的深层行) */
 function isNested(id: string): boolean {
@@ -818,11 +820,12 @@ function isNested(id: string): boolean {
 }
 
 function openEdit(r: SummaryRow) {
+  if (applyingEdit) return;
   if (r.kind === 'leaf' && typeof r.msgIndex === 'number') {
     // 旧数据无 timeStart/timeEnd 时,从已固化的 timeLabel 拆出起止填入
     const fb = !r.timeStart && !r.timeEnd ? splitTimeLabel(r.timeLabel) : {};
     editing.value = {
-      kind: 'leaf',
+      kind: 'leaf', id: r.id,
       msgIndex: r.msgIndex,
       text: r.text,
       timeStart: r.timeStart ?? fb.start ?? '',
@@ -836,13 +839,28 @@ function openEdit(r: SummaryRow) {
 function cancelEdit() {
   editing.value = null;
 }
-function saveEdit() {
+async function saveEdit() {
   const e = editing.value;
-  if (!e) return;
-  if (e.kind === 'leaf') editLeafAt(e.msgIndex, e.text, e.timeStart, e.timeEnd);
-  else editSummary(e.compId, e.text);
-  refreshInjection();
+  if (!e?.text.trim() || applyingEdit) return;
+  const chat = getContext()?.chat, scope = hostScope();
+  const target = () => e.kind === 'leaf' ? getLeaf(chat?.[e.msgIndex]) : memory.summaries.find(s => s.id === e.compId);
+  const original = target(), previous = original?.text;
+  applyingEdit = true;
   editing.value = null;
+  try {
+    await afterDialogClose();
+    const current = target();
+    if (!chat || chat !== getContext()?.chat || scope !== hostScope() || !current || current !== original ||
+        current.text !== previous || (e.kind === 'leaf' && current.id !== e.id))
+      throw new Error('摘要已改变，请重新打开');
+    const applied = e.kind === 'leaf' ? editLeafAt(e.msgIndex, e.text, e.timeStart, e.timeEnd) : editSummary(e.compId, e.text);
+    if (!applied) throw new Error('摘要保存失败，请重新打开');
+    refreshInjection();
+  } catch (error) {
+    if (chat === getContext()?.chat && scope === hostScope() && target() === original && original?.text === previous)
+      editing.value = e;
+    toast((error as Error).message, 'warning', true);
+  } finally { applyingEdit = false; }
 }
 
 // Bound the mounted card count; search and select-all still use the complete forest.
@@ -1494,7 +1512,7 @@ provide(SUMMARY_CTX, {
     </ModalMask>
 
     <!-- ===== 编辑弹窗 ===== -->
-    <ModalMask :open="!!editing" @close="cancelEdit">
+    <ModalMask v-if="editing" open @close="cancelEdit">
       <div v-if="editing" class="bbs-modal" role="dialog" aria-modal="true" :aria-label="editing.kind === 'comp' ? '编辑总结' : '编辑摘要'">
         <header class="bbs-modal-head">
           <span class="bbs-modal-title">

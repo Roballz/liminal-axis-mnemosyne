@@ -1,11 +1,11 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onBeforeUnmount, ref } from 'vue';
+import { computed, nextTick, onMounted, onBeforeUnmount, ref, watch } from 'vue';
 import ModalMask from './ModalMask.vue';
 import { apiSettings } from '@/api/settings';
 import { currentVectorDb } from '@/memory/vector/scope';
 import { clearRecallInjection } from '@/memory/vector/recall';
 import { invalidateRecallCache } from '@/memory/vector/cache';
-import { deleteKnowledge, editKnowledge, embeddingIdentity, importKnowledge, knowledgeDebug, knowledgeText, listKnowledge,
+import { deleteKnowledge, saveKnowledgeEdit, knowledgeIndexResult, knowledgeProgress, embeddingIdentity, importKnowledge, knowledgeDebug, knowledgeText, listKnowledge,
   readKnowledgeSource, setKnowledgeEnabled, type KnowledgeFile } from '@/memory/vector/knowledge';
 
 const files = ref<KnowledgeFile[]>([]);
@@ -24,6 +24,19 @@ let controller: AbortController | undefined;
 let opener: HTMLElement | undefined;
 let disposed = false;
 let refreshGeneration = 0;
+function progress(file: KnowledgeFile) {
+  return file.vectorRevision ? knowledgeProgress.get(file.vectorRevision) : undefined;
+}
+// Apply only metadata for this exact edit. Don't reload every document after
+// each job, or discard a new draft while its previous revision finishes.
+watch(knowledgeIndexResult, result => {
+  if (!result || currentVectorDb() !== result.database) return;
+  const file = files.value.find(f => f.database === result.database && f.id === result.id);
+  if (!result.vectorRevision || !file || file.vectorRevision !== result.vectorRevision) return;
+  Object.assign(file, { embedding: result.embedding, indexError: result.indexError, revision: result.revision });
+  if (editing.value?.file.vectorRevision === result.vectorRevision) editing.value.file = file;
+}, { flush: 'sync' });
+
 function changed() { invalidateRecallCache(); clearRecallInjection(); }
 async function refresh() {
   const generation = ++refreshGeneration;
@@ -104,26 +117,25 @@ async function saveEdit() {
   const draft = editing.value;
   if (!draft || busy.value) return;
   if (draft.file.database !== currentVectorDb()) { editError.value = '角色已切换，请取消后刷新文件'; return; }
-  const unchanged = draft.text === knowledgeText(draft.file) && draft.file.embedding === embeddingIdentity();
-  busy.value = true; editError.value = ''; status.value = '正在保存正文并重新向量化…'; controller = new AbortController();
-  changed(); // Clear an already injected result as soon as an explicit save starts.
+  const unchanged = draft.text === knowledgeText(draft.file);
+  if (unchanged && progress(draft.file) !== undefined) { closeEdit(); return; }
+  busy.value = true; editError.value = ''; status.value = '';
   try {
-    await editKnowledge(draft.file, draft.text, controller.signal,
-      done => { status.value = `正在重新向量化：已完成 ${done} 块`; });
+    const saved = await saveKnowledgeEdit(draft.file, draft.text);
+    const sameRole = saved.database === currentVectorDb();
+    if (!disposed) editing.value = null;
+    if (sameRole && !saved.embedding) clearRecallInjection();
     if (disposed) return;
-    editing.value = null;
-    status.value = unchanged ? '正文未变化，无需重新向量化' : '正文已保存并完成重新向量化，原有启用状态保持不变';
-    opener?.focus?.();
+    if (!sameRole) { await refresh(); return; }
+    const index = files.value.findIndex(f => f.id === saved.id && f.database === saved.database);
+    if (index >= 0) files.value[index] = saved;
+    if (unchanged && saved.embedding === embeddingIdentity()) status.value = '正文未变化，无需重新向量化';
   } catch (error) {
-    if (!disposed) { editError.value = `保存或向量化未完成：${String(error)}`; status.value = editError.value; }
+    if (!disposed && editing.value === draft) editError.value = `正文保存失败：${String(error)}`;
+    else if (!disposed) status.value = String(error);
   } finally {
-    busy.value = false; controller = undefined; changed();
-    if (!disposed) {
-      await refresh();
-      const latest = files.value.find(file => file.id === draft.file.id);
-      // A failed embedding leaves the new text saved; retry against that exact revision only.
-      if (editing.value === draft && latest?.sourceText === draft.text) draft.file = latest;
-    }
+    busy.value = false;
+    if (!disposed && !editing.value) { await nextTick(); opener?.focus?.(); }
   }
 }
 function download(file: KnowledgeFile) {
@@ -164,8 +176,17 @@ onBeforeUnmount(() => { disposed = true; refreshGeneration++; controller?.abort(
     <p role="status">{{ status }}</p>
     <button class="bbs-btn" :disabled="busy" @click="refresh">刷新当前角色文件</button>
     <div v-for="file in files" :key="file.id" class="kb-file">
-      <strong>{{ file.name }}</strong><span>{{ file.chunks.length }} 块 · {{ file.enabled ? '启用' : '停用' }}</span>
-      <span v-if="file.embedding !== embeddingIdentity()">{{ file.indexError ? '向量化失败' : file.embedding ? 'Embedding 配置已改变' : '向量化未完成' }}，本文件暂停召回；请编辑并保存以重新向量化。</span>
+      <strong>{{ file.name }}</strong>
+      <div class="kb-meta">
+        <span>{{ file.chunks.length }} 块 · {{ file.enabled ? '启用' : '停用' }}</span>
+        <span v-if="progress(file) !== undefined" role="status">Embedding {{ progress(file) }}/{{ file.chunks.length }}</span>
+        <span v-else-if="file.indexError" class="kb-error" role="alert">向量化失败</span>
+        <span v-else-if="file.embedding !== embeddingIdentity()">{{ file.embedding ? 'Embedding 配置已改变' : '向量化未完成' }}</span>
+      </div>
+      <template v-if="progress(file) === undefined && file.embedding !== embeddingIdentity()">
+        <p v-if="file.indexError" class="kb-error">{{ file.indexError }}</p>
+        <p>正文已保存，暂停召回。点「编辑」后保存可重试。</p>
+      </template>
       <div><button class="bbs-btn" :disabled="busy" @click="update(file)">{{ file.enabled ? '停用' : '启用' }}</button>
         <button class="bbs-btn" :disabled="busy" @click="openEdit(file, $event)">编辑</button>
         <button class="bbs-btn" @click="download(file)">导出文本</button>
@@ -177,10 +198,10 @@ onBeforeUnmount(() => { disposed = true; refreshGeneration++; controller?.abort(
         <header><h3>编辑知识库文档</h3><small>{{ editing.file.name }}</small></header>
         <div class="mn-dialog-body">
           <p v-if="editing.file.sourceText === undefined">旧版文件未保存导入原文，以下为区块还原文本；原始空白和换行格式无法恢复。</p>
-          <p>沿用此文档导入时的分隔符「{{ editing.file.delimiter }}」重新分块。保存后自动向量化，区块将发送至当前配置的 Embedding 服务；完成前暂停此文档召回。</p>
+          <p>沿用此文档导入时的分隔符「{{ editing.file.delimiter }}」重新分块。保存正文后自动关闭，向量化进度显示在文件卡片上。区块将发送至当前配置的 Embedding 服务，完成前暂停此文档召回。</p>
           <label>文档全文<textarea ref="editor" v-model="editing.text" class="bbs-input kb-edit-text" aria-label="知识库文档全文" :disabled="busy" /></label>
-          <p v-if="editError" role="alert">{{ editError }}。若正文已保存但向量化失败，可保留当前内容再次保存重试。</p>
-          <p v-if="busy" role="status">{{ status }}</p>
+          <p v-if="editError" role="alert">{{ editError }}</p>
+          <p v-if="busy" role="status">正在保存正文…</p>
         </div>
         <footer>
           <button class="bbs-btn" type="button" :disabled="busy" @click="closeEdit">取消</button>
@@ -199,6 +220,9 @@ onBeforeUnmount(() => { disposed = true; refreshGeneration++; controller?.abort(
 .kb-fields { display: flex; flex-wrap: wrap; gap: 10px; }
 .kb-fields label { flex: 1; min-width: 130px; }
 .kb-preview pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 240px; overflow: auto; padding: 10px; background: var(--bbs-surface-2); }
+.kb-meta { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 10px; font-size: 13px; }
+.kb-meta > :last-child:not(:only-child) { margin-inline-start: auto; }
+.bbs-knowledge .kb-error { color: var(--bbs-danger, #c95b4f); }
 .kb-file { display: grid; gap: 6px; border: 1px solid var(--bbs-line); padding: 10px; border-radius: 8px; overflow-wrap: anywhere; }
 .kb-editor { width: min(760px, calc(100vw - 28px)); }
 .kb-editor .kb-edit-text { display: block; width: 100%; box-sizing: border-box; height: 320px; min-height: 140px; max-height: none; resize: vertical; overflow: auto; white-space: pre-wrap; }

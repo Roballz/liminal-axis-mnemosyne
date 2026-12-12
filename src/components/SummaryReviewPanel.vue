@@ -114,10 +114,11 @@ async function confirmRecovery() {
   confirmation.value = null;
   notice.value = `已人工确认并保留 ${selected.ids.length} 条摘要，未调用模型；其他待审核项仍需单独处理。`;
 }
-function edit(memory: MemoryRevision) { editing.value = memory; draft.value = memory.content; }
+function edit(memory: MemoryRevision) { error.value = ''; editing.value = memory; draft.value = memory.content; }
 async function saveEdit() {
   const captured = await currentView(), memory = editing.value;
   check(memory && draft.value.trim(), '摘要不能为空');
+  check(guard() && view.value === captured, '聊天或摘要已改变，请刷新后再处理');
   if (!memory.level && memory.content === draft.value.trim()) {
     if (memory.sourceRecovery) await retainRecoveredSummaries(captured, [memory.id], guard);
     else await keep([memory.id]);
@@ -186,7 +187,7 @@ async function rebuild() {
     <ConfirmDialog v-model:open="confirmUpdate" title="更新受影响摘要" confirm-text="确认调用模型" :busy="busy" @confirm="run(rebuild)">
       按依赖顺序重新生成待处理摘要，可能多次调用摘要 API。完成的部分逐条保存，停止或失败会保留已完成部分；不会自动重写事件概要。
     </ConfirmDialog>
-    <ModalMask :open="!!editing" @close="!busy && (editing = null)">
+    <ModalMask v-if="!busy" :open="!!editing" @close="!busy && (editing = null)">
       <form class="mn-dialog" role="dialog" aria-label="修订待审核摘要" @submit.prevent="run(saveEdit)">
         <header><h3>手动修订摘要</h3></header><div class="mn-dialog-body"><p v-if="editing?.sourceRecovery">请先核对这条摘要所在楼层及此前正文。保存表示你确认摘要适用于这段当前正文，将另存人工确认版本；旧摘要和缺失的原生成来源声明继续保留。</p><p v-else>保存表示确认这份摘要适用于当前来源。上级摘要和事件概要可分别保留或更新。</p><p>{{ SUMMARY_EDIT_NOTICE }}</p><TableTextField v-model="draft" label="修订摘要正文" :disabled="busy"/><p v-if="error" role="alert">{{ error }}</p></div>
         <footer><button type="button" :disabled="busy" @click="editing = null">取消</button><button class="mn-primary" :disabled="busy || !draft.trim()">保存并确认摘要</button></footer>

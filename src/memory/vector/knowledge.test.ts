@@ -4,7 +4,7 @@ import { reactive } from 'vue';
 import { apiSettings } from '@/api/settings';
 import * as embed from './embed';
 import { localStore } from './store';
-import { deleteKnowledge, editKnowledge, embeddingIdentity, eligibleKnowledge, importKnowledge, knowledgeFingerprint,
+import { deleteKnowledge, editKnowledge, saveKnowledgeEdit, knowledgeProgress, knowledgeIndexResult, embeddingIdentity, eligibleKnowledge, importKnowledge, knowledgeFingerprint,
   knowledgeDebug, knowledgeScope, knowledgeText, listKnowledge, readKnowledgeFile, readKnowledgeSource, recallKnowledge, searchKnowledge, setKnowledgeEnabled, splitKnowledge } from './knowledge';
 
 const original = structuredClone(JSON.parse(JSON.stringify(apiSettings.vector)));
@@ -161,6 +161,58 @@ function deferEmbedding() {
   vi.mocked(embed.embedTexts).mockImplementationOnce(() => { entered(); return new Promise(resolve => { release = resolve; }); });
   return { started, release: () => release([new Float32Array([0, 1])]) };
 }
+
+it('后台保存只等正文事务，向量未返回即可操作，同版本完成后才允许召回', async () => {
+  const file = await importKnowledge(database, 'background.md', '===', 'AA');
+  const wait = deferEmbedding();
+  const pending = await saveKnowledgeEdit(file, 'BB 新文');
+  const key = pending.vectorRevision!;
+  await wait.started;
+  expect(knowledgeProgress.get(key)).toBe(0);
+  expect(await listKnowledge(database)).toEqual([pending]);
+  expect(eligibleKnowledge([pending], config)).toEqual([]);
+  await setKnowledgeEnabled(pending, false);
+  wait.release();
+  await vi.waitFor(() => expect(knowledgeProgress.has(key)).toBe(false));
+  expect(knowledgeIndexResult.value).toMatchObject({ vectorRevision: key, enabled: false, embedding: embeddingIdentity() });
+  const [ready] = await listKnowledge(database);
+  expect(ready).toMatchObject({ sourceText: 'BB 新文', enabled: false, revision: knowledgeIndexResult.value!.revision });
+});
+
+it('分批进度跟随文件版本，后台失败不能发布部分向量，正文可再次保存', async () => {
+  const file = await importKnowledge(database, 'progress.md', '===', 'AA');
+  const text = Array.from({ length: 17 }, (_, i) => '新文' + i).join('\n===\n');
+  vi.mocked(embed.embedTexts).mockResolvedValueOnce(Array.from({ length: 16 }, () => new Float32Array([1, 0])));
+  const wait = deferEmbedding();
+  const pending = await saveKnowledgeEdit(file, text);
+  const key = pending.vectorRevision!;
+  await wait.started;
+  expect(knowledgeProgress.get(key)).toBe(16);
+  const old = apiSettings.vector.embedding.model;
+  apiSettings.vector.embedding.model = 'changed';
+  wait.release();
+  await vi.waitFor(() => expect(knowledgeProgress.has(key)).toBe(false));
+  const [failed] = await listKnowledge(database);
+  expect(failed.sourceText).toBe(text);
+  expect(failed.indexError).toContain('配置已改变');
+  expect(knowledgeIndexResult.value).toMatchObject({ vectorRevision: key, revision: failed.revision, indexError: failed.indexError });
+  expect(eligibleKnowledge([failed], config)).toEqual([]);
+  apiSettings.vector.embedding.model = old;
+  const retry = await saveKnowledgeEdit(failed, text);
+  await vi.waitFor(() => expect(knowledgeProgress.has(retry.vectorRevision!)).toBe(false));
+  expect(eligibleKnowledge(await listKnowledge(database), config)).toHaveLength(1);
+});
+
+it('新保存不会等前一版向量请求，迟到的旧请求不覆盖正文或索引', async () => {
+  const file = await importKnowledge(database, 'revisions.md', '===', 'AA');
+  const wait = deferEmbedding(), old = await saveKnowledgeEdit(file, '旧版');
+  await wait.started;
+  const latest = await saveKnowledgeEdit(old, '最终版');
+  await vi.waitFor(() => expect(knowledgeProgress.has(latest.vectorRevision!)).toBe(false));
+  wait.release();
+  await vi.waitFor(() => expect(knowledgeProgress.has(old.vectorRevision!)).toBe(false));
+  expect(await listKnowledge(database)).toMatchObject([{ sourceText: '最终版', embedding: embeddingIdentity(), indexError: '' }]);
+});
 
 it('编辑期间停用不回滚正文或被完成回调重新启用；旧编辑快照不能覆盖新版本', async () => {
   const file = await importKnowledge(database, 'edit.txt', '===', 'AA');
