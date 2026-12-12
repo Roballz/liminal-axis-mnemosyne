@@ -98,9 +98,23 @@ it.each([
   expect(snapshot).toContain('合成主角');
   expect(snapshot).toContain('单字别名');
   expect(snapshot).toContain('Q 和 Q* 中的人名用主名');
+  expect(snapshot).toContain('PEOPLE:');
+  expect(messages[0].content).toContain('PEOPLE: ["苏晚宁","陆远舟"]');
   expect(snapshot.includes('participants 只填主名')).toBe(contextOn);
   if (hole) expect(snapshot).not.toContain('截止后人物');
   else expect(snapshot).toContain('截止后人物');
+});
+
+it('PEOPLE 独立解析，保留重点 Q，缺失或损坏时不推断名单', () => {
+  const body = 'INTENT: 回想往事\nQ*: 凌晨的谈话\nCONTEXT: {"participants":["甲"]}';
+  const base = parseResponse(body);
+  expect(base).not.toHaveProperty('queryPeople');
+  for (const invalid of ['坏JSON', '{"name":"凌"}', '"凌"', '[null]']) {
+    expect(parseResponse(body + '\nPEOPLE: ' + invalid)).toEqual(base);
+  }
+  expect(parseResponse(body + '\nPEOPLE: []')).toEqual({ ...base, queryPeople: [] });
+  expect(parseResponse('<thinking>PEOPLE: ["乙"]</thinking>\n' + body + '\n- PEOPLE：["凌"," 凌 ","林秋"]'))
+    .toEqual({ ...base, queryPeople: ['凌', '林秋'] });
 });
 
 it('keeps a single focus after query deduplication and ignores ambiguous or discarded markers', () => {

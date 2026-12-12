@@ -208,7 +208,8 @@ export class LexicalIndex {
     }
     const aliases = new Map<string, string>();
     const { scores: tagScores, expanded, reasonsFor } = this.signals.search(request.queries, request.local ?? {}, this.documents.size, excluded);
-    for (const [term, label] of expanded) for (const hit of this.index.search(term)) {
+    // 多字别名可能被分成单字，扩展查询要求分词全部命中，避免仅凭一个字引入候选。
+    for (const [term, label] of expanded) for (const hit of this.index.search(term, { combineWith: 'AND' })) {
       const id = String(hit.id);
       if (!excluded.has(id) && hit.score > (scores.get(id) ?? 0)) {
         aliases.set(id, label);

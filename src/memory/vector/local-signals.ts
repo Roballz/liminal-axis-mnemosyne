@@ -4,12 +4,15 @@ export type LocalFields = Pick<SummaryTags, 'participants' | 'mentioned' | 'conc
 export interface LocalPerson { name: string; aliases?: string[] }
 export interface LocalQuery {
   people?: LocalPerson[];
+  /** Query 确认的检索对象，独立于名册和当前在场名单。 */
+  queryPeople?: string[];
   events?: { id: string; title: string }[];
   context?: RecallContext;
   eventWeight?: number;
 }
 type Field = keyof LocalFields;
 const fields: Field[] = ['participants', 'mentioned', 'concepts', 'hooks', 'eventIds'];
+const singleChar = /^.$/u;
 
 // A shared nickname (including a collision with someone's actual name) cannot
 // introduce another identity. The literal spelling remains searchable.
@@ -22,7 +25,7 @@ export function personNames(people: LocalPerson[]) {
       const term = nameKey(value);
       if (!term || !name) continue;
       // 单字别名留给模型按语境辨认，不建立任一方向的本地扩展。
-      if (term !== name && /^.$/u.test(term)) {
+      if (term !== name && singleChar.test(term)) {
         singleAliases.add(term);
         continue;
       }
@@ -95,7 +98,7 @@ export class RecallTagIndex {
     for (const ch of new Set(input.split(''))) {
       for (const term of this.prefixes.get(ch) ?? []) if (containsTerm(input, term)) matched.add(term);
     }
-    for (const term of names.terms) if (containsTerm(input, term)) matched.add(term);
+    for (const term of names.terms) if (!singleChar.test(term) && containsTerm(input, term)) matched.add(term);
     // Each identity/term contributes only its strongest field match per summary,
     // even when multiple queries repeat it or both nickname and name appear.
     type Match = { score: number; reason: string };
@@ -110,24 +113,30 @@ export class RecallTagIndex {
         contributions.set(id, match);
       groups.set(group, contributions);
     }
+    // 先处理明确检索的人物，再处理同场偏好。同一人的别名无需重复遍历命中摘要。
+    const visited = new Set<string>();
     const person = (term: string, explicit: boolean) => {
+      if (!term || visited.has(term)) return;
       const forms = names.resolve(term);
       if (!forms.length) return;
       const group = 'person:' + forms[0];
       for (const form of forms) {
+        visited.add(form);
         const postings = this.postings.get(form);
         const label = form === term ? form : term + '→' + form;
-        if (explicit && form !== term) expanded.set(form, label);
+        if (explicit && form !== term && !singleChar.test(form)) expanded.set(form, label);
         record(group, postings?.get('participants'), explicit ? 1.8 : .45, (explicit ? '在场 ' : '同场 ') + label);
         if (explicit) record(group, postings?.get('mentioned'), 1.4, '提及 ' + label);
       }
     };
     for (const term of matched) {
-      person(term, true);
+      // 旧人物标签也会进入 matched。单字只允许经结构化名单认人，概念和伏笔照常匹配。
+      if (!singleChar.test(term)) person(term, true);
       const postings = this.postings.get(term);
       record('term:' + term, postings?.get('concepts'), 2, '概念 ' + term);
       record('term:' + term, postings?.get('hooks'), 2.5, '伏笔 ' + term);
     }
+    for (const term of options.queryPeople ?? []) person(nameKey(term), true);
     for (const term of options.context?.participants ?? []) person(nameKey(term), false);
     // Multiple segments of one event can overlap. Count only the strongest
     // current-event match per summary.

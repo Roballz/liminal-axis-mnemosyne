@@ -84,6 +84,34 @@ it('正文无同词时，提及人物、独有别名、伏笔和真实事件仍�
   await index.flushPending();
 });
 
+it('单字主名只接受结构化人物信号，保留普通词、多字人名和无名册旧标签', async () => {
+  const req: LexicalRequest = { ...request(), topK: 10, documents: [
+    { id: 'here', text: '递出信封', tags: { eventIds: [], participants: ['凌'] } },
+    { id: 'past', text: '往日约定', tags: { eventIds: [], mentioned: ['凌'] } },
+    { id: 'long', text: '图书馆', tags: { eventIds: [], participants: ['凌云'] } },
+    { id: 'old', text: '翻阅笔记', tags: { eventIds: [], mentioned: ['星'] } },
+    { id: 'word', text: '凌晨' }, { id: 'token', text: '凌' }, { id: 'alias', text: '阿凌' },
+  ], local: { people: [{ name: '凌', aliases: ['阿凌', '冬'] }, { name: '凌云' }] } };
+  const index = new LexicalIndex();
+  const find = async (q: string, queryPeople?: string[], participants: string[] = []) => (await index.search({
+    ...req, queries: [q], local: { ...req.local, queryPeople, context: { participants, eventIds: [], planIds: [] } },
+  })).hits;
+  const ids = (hits: Awaited<ReturnType<typeof find>>) => hits.map(h => h.id).sort();
+  expect(ids(await find('凌晨'))).toEqual(['word']);
+  expect(ids(await find('凌云'))).toEqual(['long']);
+  expect(ids(await find('星空'))).toEqual([]);
+  expect(ids(await find('旧闻', ['星']))).toEqual(['old']);
+  expect(ids(await find('旧闻', ['冬']))).toEqual([]);
+  expect(ids(await find('旧闻', [], ['凌']))).toEqual(['here']);
+  const exact = await find('旧闻', ['凌']);
+  expect(ids(exact)).toEqual(['alias', 'here', 'past']);
+  expect(exact.find(h => h.id === 'past')?.reasons).toEqual(['提及 凌']);
+  expect(await find('旧闻', ['凌', ' 凌 '], ['凌'])).toEqual(exact);
+  expect(ids(await find('旧闻', ['阿凌']))).toEqual(['here', 'past']);
+  expect(ids(await find('阿凌'))).toEqual(expect.arrayContaining(['here', 'past']));
+  await index.flushPending();
+});
+
 it('单字别名不从正文或旧人物标签触发，也不参与双向别名分词', async () => {
   const req: LexicalRequest = { ...request(), topK: 10, documents: [
     { id: 'here', text: '递出信封', tags: { eventIds: [], participants: ['林秋'] } },

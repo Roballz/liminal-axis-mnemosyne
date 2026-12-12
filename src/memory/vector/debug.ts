@@ -1,5 +1,6 @@
 import type { RecallContext } from '../contextTags';
 import type { ContextHit } from './contextRecall';
+import type { RewriteResult } from './rewrite';
 /**
  * 向量召回调试快照(全局,reactive)。
  *
@@ -53,6 +54,7 @@ export interface RecallDebug {
   intent: string;
   /** 查询重写产出的多条检索 query */
   queries: string[];
+  queryPeople?: string[];
   focusQueryIndex?: number;
   embedding: RecallDebugEmbedHit[];
   bm25: { leafId: string; source: string; score: number; reasons: string[]; preview: string }[];
@@ -64,7 +66,7 @@ export interface RecallDebug {
 }
 
 function empty(): RecallDebug {
-  return { focusQueryIndex: undefined, context: undefined, contextRanked: [], at: 0, status: '', summaryStatus: '', knowledgeStatus: '', detail: '', intent: '', queries: [], embedding: [], bm25: [], bm25Status: '本地混合未启用', fusion: [], rerank: [], injectedText: '' };
+  return { focusQueryIndex: undefined, queryPeople: undefined, context: undefined, contextRanked: [], at: 0, status: '', summaryStatus: '', knowledgeStatus: '', detail: '', intent: '', queries: [], embedding: [], bm25: [], bm25Status: '本地混合未启用', fusion: [], rerank: [], injectedText: '' };
 }
 
 /** 全局召回调试快照。UI 直接订阅;recall.ts 在各阶段写入。 */
@@ -87,8 +89,9 @@ export function setRecallStatus(status: string): void {
   if (!recallDebug.at) recallDebug.at = Date.now();
 }
 
-export function setRecallRewrite(intent: string, queries: string[], focusQueryIndex?: number): void {
+export function setRecallRewrite({ intent, queries, queryPeople, focusQueryIndex }: RewriteResult): void {
   recallDebug.focusQueryIndex = focusQueryIndex;
+  recallDebug.queryPeople = queryPeople?.slice();
   recallDebug.intent = intent;
   recallDebug.queries = [...queries];
 }

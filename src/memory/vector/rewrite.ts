@@ -35,6 +35,8 @@ const MAX_QUERY_LEN = 220;
 
 export interface RewriteResult {
   context?: RecallContext;
+  /** 检索对象的主名。未返回或格式错误时保留 undefined，明确无人时为 []。 */
+  queryPeople?: string[];
   focusQueryIndex?: number;
   /** 场景意图描述(兼作 rerank 的 query) */
   intent: string;
@@ -175,7 +177,7 @@ function chatCompletionsBase(rawUrl: string): string {
     .replace(/\/chat\/completions$/i, '');
 }
 
-/** 解析 INTENT + 多行 Q(对齐 Horae:去前缀符号、去重、限长) */
+/** 独立解析 INTENT、Q、PEOPLE 和可选 CONTEXT。辅助名单无效时仍保留有效的 Q。 */
 export function parseResponse(text: string): RewriteResult {
   const lines = String(text || '')
     .replace(/\r\n?/g, '\n')
@@ -189,6 +191,7 @@ export function parseResponse(text: string): RewriteResult {
 
   let intent = '';
   let context: RecallContext | undefined;
+  let queryPeople: string[] | undefined;
   const queries: string[] = [];
   const seen = new Set<string>();
   const marked = new Set<string>();
@@ -196,6 +199,14 @@ export function parseResponse(text: string): RewriteResult {
   for (const raw of lines) {
     // 去掉行首的 -/*/•、数字编号
     const line = raw.replace(/^\s*(?:[-*•]\s*)?(?:\d+[.)、]\s*)?/, '').trim();
+    const pm = line.match(/^PEOPLE\s*[:：]\s*(.+)$/i);
+    if (pm) {
+      try {
+        const value = JSON.parse(pm[1]);
+        if (Array.isArray(value) && value.every(name => typeof name === 'string')) queryPeople = textList(value);
+      } catch { /* 不从普通文本猜测单字姓名。 */ }
+      continue;
+    }
     const cm = line.match(/^CONTEXT\s*[:：]\s*(.+)$/i);
     if (cm) {
       try {
@@ -221,7 +232,8 @@ export function parseResponse(text: string): RewriteResult {
     }
   }
   const focusQueryIndex = marked.size === 1 ? queries.findIndex(q => marked.has(q.toLowerCase())) : -1;
-  return { intent, queries, ...(focusQueryIndex >= 0 ? { focusQueryIndex } : {}), ...(context ? { context } : {}) };
+  return { intent, queries, ...(queryPeople ? { queryPeople } : {}),
+    ...(focusQueryIndex >= 0 ? { focusQueryIndex } : {}), ...(context ? { context } : {}) };
 }
 
 function sanitize(text: string, maxLength = MAX_QUERY_LEN): string {
@@ -314,7 +326,7 @@ export async function rewriteQuery(signal?: AbortSignal, inputChat?: STMessage[]
   return parsed;
 }
 
-const CONTEXT_PROTOCOL = `本轮在 INTENT 和 Q 行之外，追加一行 CONTEXT: {"participants":["当前正文实际在场人物的规范名字"],"eventIds":[]}。
+const CONTEXT_PROTOCOL = `本轮在 PEOPLE 行之后追加一行 CONTEXT: {"participants":["当前正文实际在场人物的规范名字"],"eventIds":[]}。
 只从最新正文判断当前场景，participants 只填主名，仅被提及或只出现在历史摘要中的人不算在场，身份不明时留空。高概率相关才填事件ID，只能引用目录已有ID，拿不准留空。没有相关事件时 eventIds 为空。计划/悬念关联已停用，不输出 planIds。
 事件ID只用于额外召回偏好，不写入 Q，不因目录出现某事件就让所有查询围绕它，仍保持原有多角度检索。`;
 function contextCatalog(chat: STMessage[], st: ReturnType<typeof deriveMemory>, ctx: STContext) {

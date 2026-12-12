@@ -1522,7 +1522,7 @@ function exportPublicApiDocument() {
           <p class="bbs-field-hint">从完整融合榜跳过已选条目补摘要，不受重排上限和向量阈值限制。0 只关闭 RRF 摘要补位，不影响两路融合。</p>
 
           <label class="bbs-num-row"><span class="bbs-field-label">当前人物／事件优先</span><input v-model="apiSettings.vector.recall.rrfContextEnabled" :disabled="!apiSettings.vector.enabled || apiSettings.vector.recall.bm25Candidates <= 0" type="checkbox" /></label>
-          <p class="bbs-field-hint">开启后，当前在场人物和关联事件可为本地候选加分。关闭后仍匹配查询中明确出现的人物和事件。下方两个例外仅影响 RRF 摘要补位。</p>
+          <p class="bbs-field-hint">开启后，当前在场人物和关联事件可为本地候选加分。关闭后仍按检索人物名单、多字称呼和事件匹配。单字主名须在检索或在场名单中明确列出。下方两个例外仅影响 RRF 摘要补位。</p>
           <label class="bbs-num-row"><span class="bbs-field-label">非在场摘要高相关阈值</span><input v-model.number="apiSettings.vector.recall.rrfOtherEmbeddingThreshold" :disabled="!apiSettings.vector.enabled || apiSettings.vector.recall.bm25Candidates <= 0 || !apiSettings.vector.recall.rrfContextEnabled || apiSettings.vector.recall.rrfCount <= 0" class="bbs-input bbs-num" type="number" min="0" max="1" step="0.01" /></label>
           <label class="bbs-num-row"><span class="bbs-field-label">本地混合例外前 N 名</span><input v-model.number="apiSettings.vector.recall.rrfBm25Exemption" :disabled="!apiSettings.vector.enabled || apiSettings.vector.recall.bm25Candidates <= 0 || !apiSettings.vector.recall.rrfContextEnabled || apiSettings.vector.recall.rrfCount <= 0" class="bbs-input bbs-num" type="number" min="0" max="200" step="1" /></label>
           <p class="bbs-field-hint">非在场且未公开的摘要，向量分达到上方阈值，或位于本地混合前 N 名，也进入优先候选。N 为 0 时关闭本地混合例外。</p>
@@ -1681,6 +1681,7 @@ function exportPublicApiDocument() {
                 </li>
               </ul>
               <p v-else class="bbs-dbg-empty">无</p>
+              <p v-if="recallDebug.queries.length" class="bbs-field-hint">检索人物（PEOPLE） · {{ recallDebug.queryPeople === undefined ? '未返回或格式有误' : recallDebug.queryPeople.join('、') || '无' }}</p>
             </Collapsible>
 
             <Collapsible :title="`2 · 向量候选 · ${recallDebug.embedding.length} 条`" :open="false">
@@ -1743,7 +1744,7 @@ function exportPublicApiDocument() {
             </Collapsible>
 
             <Collapsible v-if="recallDebug.contextRanked?.length" title="RRF 摘要补位顺序" :open="false">
-              <p v-if="recallDebug.context" class="bbs-field-hint">当前人物：{{ recallDebug.context.participants.join('、') || '未确定' }}；相关事件：{{ recallDebug.context.eventIds.join('、') || '无' }}</p>
+              <p v-if="recallDebug.context" class="bbs-field-hint">当前在场：{{ recallDebug.context.participants.join('、') || '未确定' }}；相关事件：{{ recallDebug.context.eventIds.join('、') || '无' }}</p>
               <ul class="bbs-dbg-cards"><li v-for="(h, i) in recallDebug.contextRanked" :key="i" class="bbs-dbg-card"><div>第 {{ i + 1 }} 名 · {{ h.source }} · {{ h.reason }} · {{ h.score.toFixed(5) }}</div><p class="bbs-dbg-prev">{{ h.preview }}</p></li></ul>
             </Collapsible>
             <Collapsible title="6 · 最终注入" :open="false">

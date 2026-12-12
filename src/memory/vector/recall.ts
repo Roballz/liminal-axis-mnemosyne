@@ -1,7 +1,7 @@
 import { personNames } from './local-signals';
 import { prioritizeRrf } from './contextRecall';
 import { abortable } from './abort';
-import { type RecallContext, type SummaryTags } from '../contextTags';
+import type { SummaryTags } from '../contextTags';
 import { memory } from '../store';
 import { dailyInstalled, syncDaily, canonicalLeaves, recallHostVersion, currentEventHints } from '@/mnemosyne/bridge';
 import { activeLibrary } from '@/mnemosyne/db';
@@ -29,7 +29,7 @@ import { vecSearch } from './store';
 import { deriveMemory, getLeaf, leafValid } from '../apply';
 import { MEMORY_BRIEFING_NOTE, MEMORY_BRIEFING_END } from '../prompts';
 import { embedTexts, encodeFloat32Base64, rerankDocuments } from './embed';
-import { recallInputChat, rewriteQuery } from './rewrite';
+import { recallInputChat, rewriteQuery, type RewriteResult } from './rewrite';
 import { collectLeaves, ensureRecallIndex } from './index';
 import { searchBm25 } from './bm25';
 import { candidateKey, fuseCandidates, normalizeHybridLimits, selectRecall, type HybridHit, type RankedHit } from './hybrid';
@@ -403,7 +403,7 @@ async function executeVectorRecall(signal: AbortSignal): Promise<void> {
   const roster = tailChangesPeople ? deriveMemory(chat) : memory;
   const people = [{ name: ctx.name1 ?? '', aliases: roster.protagonist.aliases }, ...roster.npcs]
     .filter(p => p.name).map(p => ({ name: p.name, aliases: p.aliases ? [...p.aliases] : undefined }));
-  const cacheKey = sourceKey && knowledgeStoreReady && (!dailyInstalled() || canonicalView) ? `hybrid-v9|${await digest([
+  const cacheKey = sourceKey && knowledgeStoreReady && (!dailyInstalled() || canonicalView) ? `hybrid-v10|${await digest([
     database, scopes, sourceKey, settingsAtStart, fingerprint, summaryWanted, leafVersion,
     canonicalView ? [canonicalLib!.db.name, canonicalView.branch.story, canonicalView.branch.id,
       canonicalPolicy] : null,
@@ -458,7 +458,7 @@ async function executeVectorRecall(signal: AbortSignal): Promise<void> {
 
   // 1) 查询重写(强制启用,无降级):得多条 query 向量 + rerank 用的 query 文本。
   // 重写失败/无 query 会抛错 → 落到外层 catch,清空注入槽、结束本次召回。
-  const { queryVectors, rerankQuery, queries, context, focusQueryIndex } = await resolveQueryVectors(signal, chat);
+  const { queryVectors, rerankQuery, queries, queryPeople, context, focusQueryIndex } = await resolveQueryVectors(signal, chat);
   if (!stillCurrent()) return;
   if (!queryVectors.length) {
     throw new Error('Embedding 未产出查询向量');
@@ -503,7 +503,7 @@ async function executeVectorRecall(signal: AbortSignal): Promise<void> {
             return { id: l.leafId, text: l.document, tags: { participants, mentioned, concepts, hooks, eventIds } };
           });
         },
-        local: { people, events: safeEvents.map(c => ({ id: c.chain.id, title: c.meta.title })),
+        local: { people, queryPeople, events: safeEvents.map(c => ({ id: c.chain.id, title: c.meta.title })),
           context: cfg.rrfContextEnabled ? context : undefined, eventWeight: cfg.rrfAssociationBoost },
         queries: [user ? cleanBody(user.mes) : '', ...queries], exclude, topK: cfg.bm25Candidates }, signal, canonicalView ? leafVersion + JSON.stringify([...memberEvents]) : undefined);
     })() : Promise.resolve(undefined),
@@ -744,17 +744,18 @@ function recordRerankDebug(
 async function resolveQueryVectors(
   signal?: AbortSignal,
   chat?: STMessage[],
-): Promise<{ queryVectors: string[]; rerankQuery: string; queries: string[]; context?: RecallContext; focusQueryIndex?: number }> {
+): Promise<RewriteResult & { queryVectors: string[]; rerankQuery: string }> {
   setRecallStatus('进行中…Query 重写');
-  const { intent, queries, context, focusQueryIndex } = await rewriteQuery(signal, chat);
+  const rewrite = await rewriteQuery(signal, chat);
   signal?.throwIfAborted();
-  setRecallRewrite(intent, queries, focusQueryIndex);
+  setRecallRewrite(rewrite);
+  const { intent, queries } = rewrite;
   if (!queries.length) throw new Error('查询重写未产出任何 query');
   // 检索向量:多条 Q(INTENT 偏长偏全文,留给 rerank,不进检索向量以免稀释)
   setRecallStatus('进行中…embedding');
   const vecs = await embedTexts(queries, signal);
   const queryVectors = vecs.map(v => encodeFloat32Base64(v));
-  return { queryVectors, rerankQuery: intent || queries[0], queries, context, focusQueryIndex };
+  return { ...rewrite, queryVectors, rerankQuery: intent || queries[0] };
 }
 
 /** 对候选做 rerank;失败/未配置则用 embedding 相似度序降级。 */

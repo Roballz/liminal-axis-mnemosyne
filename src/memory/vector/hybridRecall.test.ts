@@ -89,6 +89,28 @@ it('BM25 独有候选可以经 rerank 升原文，不要求 embedding 达标', a
   expect(finalText()).toContain('B 摘要'); expect(finalText()).toContain('C 摘要');
 });
 
+it.each([true, false])('同场开关=%s 时检索人物独立匹配提及，不混进向量查询或在场名单', async enabled => {
+  settings.apiSettings.vector.recall.rrfContextEnabled = enabled;
+  const chat = context.getContext()!.chat;
+  chat[0].is_system = true;
+  chat[0].extra = { bbs_hidden: true, bbs_leaf: { id: 'C', text: 'C 摘要', delta: {}, v: 1, createdAt: 1,
+    tags: { version: 1, participants: ['乙'], mentioned: ['凌'], planIds: [], eventIds: [] } } };
+  chat[1].mes = '凌晨三点';
+  leaves.find(l => l.leafId === 'C')!.msgIndex = 0;
+  vi.mocked(rewrite.rewriteQuery).mockResolvedValue({ intent: '回忆', queries: ['徽章'], queryPeople: ['凌'],
+    ...(enabled ? { context: { participants: ['甲'], eventIds: [], planIds: [] } } : {}) });
+  await runVectorRecall();
+  expect(recallDebug.bm25).toMatchObject([{ leafId: 'C', reasons: ['提及 凌'] }]);
+  expect(recallDebug.queryPeople).toEqual(['凌']);
+  expect(recallDebug.context?.participants).toEqual(enabled ? ['甲'] : undefined);
+  expect(vi.mocked(embed.embedTexts).mock.calls[0][0]).toEqual(['徽章']);
+  expect(vi.mocked(bm25.searchBm25).mock.calls[0][0].queries).toEqual(['凌晨三点', '徽章']);
+  await runVectorRecall();
+  expect(rewrite.rewriteQuery).toHaveBeenCalledOnce();
+  expect(bm25.searchBm25).toHaveBeenCalledOnce();
+  expect(recallDebug.queryPeople).toEqual(['凌']);
+});
+
 it('当前人物进入本地榜，双路共同命中仍先送重排，同一条摘要只占一个名额', async () => {
   Object.assign(settings.apiSettings.vector.recall, { bm25Count: 1, rrfCount: 1, rrfContextEnabled: true,
     rrfBm25Exemption: 0, rrfOtherEmbeddingThreshold: .99, rrfAssociationBoost: .15 });
