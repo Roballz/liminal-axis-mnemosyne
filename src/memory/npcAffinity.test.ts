@@ -253,6 +253,20 @@ const promptArgs: Parameters<typeof buildSummaryPrompt>[0] = {
   history: '先前事实', content: '这次只是普通交谈', hasTimeTags: true, varsState: {}, varsMeaning: '', varsRule: '',
 };
 describe('摘要与主对话的提示词边界', () => {
+  it.each(['', 'CUSTOM {{npcs_block}} {{protagonist_block}} {{content}}'])('正文名册不附带别名，摘要名册保留完整别名: %s', custom => {
+    const npc = { ...initial, aliases: ['合成称呼甲', 'LocalAliasB', '合成称呼丙'], follow: true };
+    const protagonist = { identity: '旅客', aliases: ['合成主角称呼'] };
+    useChat([message({ protagonist, npcs: { add: [npc] } })]);
+    settings.apiSettings.prompts.summary = custom;
+    const main = inject.buildStateInjectionText();
+    expect(main).toContain(name);
+    expect(main).not.toMatch(/合成称呼|LocalAliasB|合成主角称呼/);
+    const summary = buildSummaryPrompt({ ...promptArgs, npcs: memory.npcs, protagonist: memory.protagonist });
+    expect(summary.user).toContain(npc.aliases.join('、'));
+    expect(summary.user).toContain('合成主角称呼');
+    expect(memory.npcs[0].aliases).toEqual(npc.aliases);
+    expect(memory.protagonist.aliases).toEqual(protagonist.aliases);
+  });
   it.each(['', 'CUSTOM {{content}}', 'CUSTOM {{npcs_block}} {{content}}'])('默认及自定义摘要模板都有协议与先前基线: %s', custom => {
     settings.apiSettings.prompts.summary = custom;
     const prompt = buildSummaryPrompt(promptArgs);

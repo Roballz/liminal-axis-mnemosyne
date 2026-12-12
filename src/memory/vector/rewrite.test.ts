@@ -73,7 +73,8 @@ it.each([
   for (const [i, m] of chat.entries()) {
     if (i === 1 && hole) continue;
     m.extra = { bbs_leaf: { id: `synthetic-${i}`, text: '合成摘要', createdAt: 1, v: 1,
-      delta: { npcs: { add: [{ name: i === 0 ? '截止前人物' : '截止后人物' }] } } } };
+      delta: { protagonist: { aliases: ['本地主角称呼'] },
+        npcs: { add: [{ name: i === 0 ? '截止前人物' : '截止后人物', aliases: ['本地人物称呼'] }] } } } };
   }
   vi.spyOn(host, 'getContext').mockReturnValue({ chat, getRequestHeaders: () => ({}) } as any);
   vi.spyOn(engine, 'resolveKeepStart').mockReturnValue(0);
@@ -92,6 +93,8 @@ it.each([
   const messages = JSON.parse(send.mock.calls[0][1].body as string).messages;
   const snapshot = messages.filter((m: any) => m.role !== 'system').map((m: any) => m.content).join('\n');
   expect(snapshot).toContain('截止前人物');
+  expect(snapshot).toContain('本地主角称呼');
+  expect(snapshot).toContain('本地人物称呼');
   if (hole) expect(snapshot).not.toContain('截止后人物');
   else expect(snapshot).toContain('截止后人物');
 });

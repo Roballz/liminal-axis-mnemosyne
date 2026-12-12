@@ -433,10 +433,12 @@ function confirmRemove() {
       <article class="bbs-npc bbs-protagonist">
         <div class="bbs-npc-body">
           <div class="bbs-npc-head">
-            <span class="bbs-npc-name" :title="protagonistName">{{ protagonistName }}</span>
-                <small v-if="memory.protagonist.aliases?.length" class="bbs-npc-gender">别名 · {{ memory.protagonist.aliases.join('、') }}</small>
-            <span v-if="memory.protagonist.gender" class="bbs-npc-gender">{{ memory.protagonist.gender }}</span>
-            <span v-if="protagonistAge" class="bbs-npc-gender" :title="ageTitle(memory.protagonist.age, memory.protagonist.ageTime)">{{ protagonistAge }}</span>
+            <div class="bbs-npc-identity">
+              <span class="bbs-npc-name" :title="protagonistName">{{ protagonistName }}</span>
+              <span v-if="memory.protagonist.gender" class="bbs-npc-gender">{{ memory.protagonist.gender }}</span>
+              <span v-if="protagonistAge" class="bbs-npc-gender" :title="ageTitle(memory.protagonist.age, memory.protagonist.ageTime)">{{ protagonistAge }}</span>
+              <small v-if="memory.protagonist.aliases?.length" class="bbs-npc-aliases">别名 · {{ memory.protagonist.aliases.slice(0, 2).join('、') }}</small>
+            </div>
             <span class="bbs-npc-acts">
               <button
                 class="bbs-item-act"
@@ -473,10 +475,12 @@ function confirmRemove() {
           <article v-for="n in mains" :key="n.id" class="bbs-npc is-present is-main">
             <div class="bbs-npc-body">
               <div class="bbs-npc-head">
-                <span class="bbs-npc-name" :title="n.name">{{ n.name }}</span>
-                <small v-if="n.aliases?.length" class="bbs-npc-gender">别名 · {{ n.aliases.join('、') }}</small>
-                <span v-if="n.gender" class="bbs-npc-gender">{{ n.gender }}</span>
-                <span v-if="shownAge(n.age, n.ageTime)" class="bbs-npc-gender" :title="ageTitle(n.age, n.ageTime)">{{ shownAge(n.age, n.ageTime) }}</span>
+                <div class="bbs-npc-identity">
+                  <span class="bbs-npc-name" :title="n.name">{{ n.name }}</span>
+                  <span v-if="n.gender" class="bbs-npc-gender">{{ n.gender }}</span>
+                  <span v-if="shownAge(n.age, n.ageTime)" class="bbs-npc-gender" :title="ageTitle(n.age, n.ageTime)">{{ shownAge(n.age, n.ageTime) }}</span>
+                  <small v-if="n.aliases?.length" class="bbs-npc-aliases">别名 · {{ n.aliases.slice(0, 2).join('、') }}</small>
+                </div>
                 <span class="bbs-npc-acts">
                   <button class="bbs-item-act bbs-npc-star active" type="button" title="主要角色 · 点击取消" @click="toggleImportant(n)"><Icon name="star" /></button>
                   <button class="bbs-item-act" type="button" title="编辑" @click="openEdit(n)"><Icon name="edit" /></button>
@@ -512,10 +516,12 @@ function confirmRemove() {
           <article v-for="n in present" :key="n.id" class="bbs-npc is-present" :class="{ 'is-follow': n.follow }">
             <div class="bbs-npc-body">
               <div class="bbs-npc-head">
-                <span class="bbs-npc-name" :title="n.name">{{ n.name }}</span>
-                <small v-if="n.aliases?.length" class="bbs-npc-gender">别名 · {{ n.aliases.join('、') }}</small>
-                <span v-if="n.gender" class="bbs-npc-gender">{{ n.gender }}</span>
-                <span v-if="shownAge(n.age, n.ageTime)" class="bbs-npc-gender" :title="ageTitle(n.age, n.ageTime)">{{ shownAge(n.age, n.ageTime) }}</span>
+                <div class="bbs-npc-identity">
+                  <span class="bbs-npc-name" :title="n.name">{{ n.name }}</span>
+                  <span v-if="n.gender" class="bbs-npc-gender">{{ n.gender }}</span>
+                  <span v-if="shownAge(n.age, n.ageTime)" class="bbs-npc-gender" :title="ageTitle(n.age, n.ageTime)">{{ shownAge(n.age, n.ageTime) }}</span>
+                  <small v-if="n.aliases?.length" class="bbs-npc-aliases">别名 · {{ n.aliases.slice(0, 2).join('、') }}</small>
+                </div>
                 <span class="bbs-npc-acts">
                   <button
                     class="bbs-item-act bbs-npc-star"
@@ -569,10 +575,12 @@ function confirmRemove() {
           <article v-for="n in nearby" :key="n.id" class="bbs-npc is-nearby">
             <div class="bbs-npc-body">
               <div class="bbs-npc-head">
-                <span class="bbs-npc-name" :title="n.name">{{ n.name }}</span>
-                <small v-if="n.aliases?.length" class="bbs-npc-gender">别名 · {{ n.aliases.join('、') }}</small>
-                <span v-if="n.gender" class="bbs-npc-gender">{{ n.gender }}</span>
-                <span v-if="shownAge(n.age, n.ageTime)" class="bbs-npc-gender" :title="ageTitle(n.age, n.ageTime)">{{ shownAge(n.age, n.ageTime) }}</span>
+                <div class="bbs-npc-identity">
+                  <span class="bbs-npc-name" :title="n.name">{{ n.name }}</span>
+                  <span v-if="n.gender" class="bbs-npc-gender">{{ n.gender }}</span>
+                  <span v-if="shownAge(n.age, n.ageTime)" class="bbs-npc-gender" :title="ageTitle(n.age, n.ageTime)">{{ shownAge(n.age, n.ageTime) }}</span>
+                  <small v-if="n.aliases?.length" class="bbs-npc-aliases">别名 · {{ n.aliases.slice(0, 2).join('、') }}</small>
+                </div>
                 <span class="bbs-npc-acts">
                   <button
                     class="bbs-item-act bbs-npc-star"
@@ -618,10 +626,12 @@ function confirmRemove() {
           <article v-for="n in absent" :key="n.id" class="bbs-npc is-absent">
             <div class="bbs-npc-body">
               <div class="bbs-npc-head">
-                <span class="bbs-npc-name" :title="n.name">{{ n.name }}</span>
-                <small v-if="n.aliases?.length" class="bbs-npc-gender">别名 · {{ n.aliases.join('、') }}</small>
-                <span v-if="n.gender" class="bbs-npc-gender">{{ n.gender }}</span>
-                <span v-if="shownAge(n.age, n.ageTime)" class="bbs-npc-gender" :title="ageTitle(n.age, n.ageTime)">{{ shownAge(n.age, n.ageTime) }}</span>
+                <div class="bbs-npc-identity">
+                  <span class="bbs-npc-name" :title="n.name">{{ n.name }}</span>
+                  <span v-if="n.gender" class="bbs-npc-gender">{{ n.gender }}</span>
+                  <span v-if="shownAge(n.age, n.ageTime)" class="bbs-npc-gender" :title="ageTitle(n.age, n.ageTime)">{{ shownAge(n.age, n.ageTime) }}</span>
+                  <small v-if="n.aliases?.length" class="bbs-npc-aliases">别名 · {{ n.aliases.slice(0, 2).join('、') }}</small>
+                </div>
                 <span class="bbs-npc-acts">
                   <button
                     class="bbs-item-act bbs-npc-star"
@@ -1072,6 +1082,14 @@ function confirmRemove() {
   align-items: center;
   gap: 8px;
 }
+/* 先给操作按钮留位，别名排在年龄后，空间不足时整体换行。 */
+.bbs-npc-identity {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 5px;
+}
 .bbs-npc-name {
   font-size: 14px;
   font-weight: 600;
@@ -1083,6 +1101,14 @@ function confirmRemove() {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.bbs-npc-aliases {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--bbs-ink-muted);
 }
 /* 性别小标签:紧凑灰色括注,跟在名字后面 */
 .bbs-npc-gender {
