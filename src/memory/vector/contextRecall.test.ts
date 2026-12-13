@@ -27,19 +27,20 @@ it('全量RRF后优先在场/公开/高相关例外，旧数据和其他人物�
 it('同场优先只接受主名和多字别名，单字旧标签不获加权', () => {
   const { resolve } = personNames([{ name: '林秋', aliases: ['秋', '小秋'] }]);
   const inputs = [hit('other', .04), ...['秋', '林秋'].map(n => hit(n, .03, { tags: normalizeTags({ participants: [n] }) }))];
-  const first = (n: string) => prioritizeRrf(inputs, [], { ...context, participants: [n] }, cfg, false, resolve)[0].leafId;
+  const first = (n: string) => prioritizeRrf(inputs, [], { ...context, participants: [n] }, cfg, resolve)[0].leafId;
   expect(first('秋')).toBe('other');
   expect(first('小秋')).toBe('林秋');
   expect(first('林秋')).toBe('林秋');
 });
 
-it('事件只加一次有限分，旧计划关联不加分，不改原RRF分、向量分或原始榜', () => {
+it('事件权重只用于本地榜，事件和旧计划不再改变 RRF 补位顺序和原始分数', () => {
   const a = hit('A', .030), b = hit('B', .029, { tags: normalizeTags({ participants: ['甲'], planIds: ['P'], eventIds: ['E'] }) });
   const baseline = JSON.stringify([a, b]);
   const ranked = prioritizeRrf([a, b], [], { ...context, participants: [] }, cfg);
-  expect(ranked[0].leafId).toBe('B');
-  expect(ranked[0].contextScore).toBeCloseTo(.029 * 1.15);
-  expect(ranked[0].rrfScore).toBe(.029);
+  expect(ranked.map(h => h.leafId)).toEqual(['A', 'B']);
+  expect(ranked[1].contextScore).toBe(.029);
+  expect(ranked[1].rrfScore).toBe(.029);
+  expect(prioritizeRrf([a, b], [], context, { ...cfg, rrfContextEnabled: false })[0].leafId).toBe('A');
   expect(JSON.stringify([a, b])).toBe(baseline);
   const planOnly = { ...b, tags: normalizeTags({ planIds: ['P'] }) };
   expect(prioritizeRrf([a, planOnly], [], { ...context, participants: [] }, cfg)[0].leafId).toBe('A');

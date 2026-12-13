@@ -12,6 +12,7 @@ import * as rewrite from './rewrite';
 import * as knowledge from './knowledge';
 import { recallDebug } from './debug';
 import * as contextRecall from './contextRecall';
+import * as hybrid from './hybrid';
 import * as bm25 from './bm25';
 import { clearRecallInjection, runVectorRecall } from './recall';
 
@@ -69,8 +70,10 @@ it('自动隐藏开关均排除尚未隐藏的叶子，真正隐藏后才召回�
 });
 
 it('摘要与知识库共享一次 query/embedding，独立额度并按摘要后顺序注入；再次运行命中缓存', async () => {
+  const prioritize = vi.spyOn(contextRecall, 'prioritizeRrf');
   const readAll = vi.spyOn(IDBIndex.prototype, 'getAll'), readOne = vi.spyOn(IDBObjectStore.prototype, 'get');
   await runVectorRecall();
+  expect(prioritize).not.toHaveBeenCalled();
   expect(rewrite.rewriteQuery).toHaveBeenCalledTimes(1);
   expect(embed.embedTexts).toHaveBeenCalledTimes(1);
   expect(finalText()).toContain('旧剧情摘要'); expect(finalText()).toContain('BB设定');
@@ -131,7 +134,7 @@ it('知识库读取失败不阻断摘要召回', async () => {
 it.each(['index', 'search', 'render'] as const)('摘要 %s 失败仍注入知识库，显示独立状态且不缓存失败', async stage => {
   if (stage === 'index') vi.mocked(index.ensureRecallIndex).mockRejectedValueOnce(new Error('index unavailable'));
   if (stage === 'search') vi.mocked(store.vecSearch).mockRejectedValueOnce(new Error('search unavailable'));
-  if (stage === 'render') vi.spyOn(contextRecall, 'prioritizeRrf').mockImplementationOnce(() => { throw new Error('summary processing failed'); });
+  if (stage === 'render') vi.spyOn(hybrid, 'selectRecall').mockImplementationOnce(() => { throw new Error('summary processing failed'); });
   await runVectorRecall();
   expect(finalText()).toContain('BB设定'); expect(finalText()).not.toContain('旧剧情摘要');
   expect(recallDebug.status).toBe('降级召回');

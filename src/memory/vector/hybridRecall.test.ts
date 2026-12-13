@@ -115,7 +115,7 @@ it('BM25 独有候选可以经 rerank 升原文，不要求 embedding 达标', a
 });
 
 it.each([true, false])('同场开关=%s 时检索人物独立匹配提及，不混进向量查询或在场名单', async enabled => {
-  settings.apiSettings.vector.recall.rrfContextEnabled = enabled;
+  settings.apiSettings.vector.recall.localContextEnabled = enabled;
   const chat = context.getContext()!.chat;
   chat[0].is_system = true;
   chat[0].extra = { bbs_hidden: true, bbs_leaf: { id: 'C', text: 'C 摘要', delta: {}, v: 1, createdAt: 1,
@@ -283,4 +283,42 @@ it('索引维护失败向调用方报错，释放索引锁后可重新补齐', a
     .mockResolvedValue({ deleted: 0, missing: [], stalePayload: [] });
   await expect(indexing.syncVectorIndex()).rejects.toThrow('index unavailable');
   await expect(indexing.syncVectorIndex()).resolves.toEqual({ embedded: 0, payloadUpdated: 0 });
+});
+
+it('独立切换本地场景加分和 RRF 补位，只有前者改变候选排序与重排输入', async () => {
+  const cfg = settings.apiSettings.vector.recall;
+  Object.assign(cfg, { bm25Count: 0, rrfCount: 1, localContextEnabled: false, rrfContextEnabled: true,
+    rrfBm25Exemption: 0, rrfOtherEmbeddingThreshold: .99, fullTextCount: 0, finalRecallCount: 1 });
+  const chat = context.getContext()!.chat;
+  chat[0].is_system = true;
+  chat[0].extra = { bbs_hidden: true, bbs_leaf: { id: 'C', text: 'C 摘要', delta: {}, v: 1, createdAt: 1,
+    tags: { version: 1, participants: ['甲'], planIds: [], eventIds: ['E'] } } };
+  leaves[2].msgIndex = 0;
+  vi.mocked(rewrite.rewriteQuery).mockResolvedValue({ intent: '旧事', queries: ['徽章'],
+    context: { participants: ['甲'], planIds: [], eventIds: ['E'] } });
+  vi.mocked(store.vecSearch).mockResolvedValue({ results: [] });
+  await runVectorRecall();
+  expect(vi.mocked(bm25.searchBm25).mock.calls[0][0].local?.context).toBeUndefined();
+  expect(recallDebug.bm25[0].leafId).toBe('A');
+  expect(recallDebug.fusion[0].leafId).toBe('A');
+  expect(finalText()).toContain('C 摘要');
+  cfg.rrfContextEnabled = false;
+  await runVectorRecall();
+  expect(recallDebug.fusion[0].leafId).toBe('A');
+  expect(finalText()).toContain('A 摘要');
+  cfg.localContextEnabled = true;
+  cfg.rrfAssociationBoost = 0;
+  await runVectorRecall();
+  expect(recallDebug.fusion[0].leafId).toBe('C');
+  expect(recallDebug.contextRanked?.[0].reason).toBe('未启用');
+  expect(recallDebug.bm25[0].reasons).toContain('同场 甲');
+  expect(recallDebug.bm25[0].reasons).not.toContain('同事件 E');
+  cfg.localParticipantWeight = 0;
+  await runVectorRecall();
+  expect(recallDebug.fusion[0].leafId).toBe('A');
+  cfg.rrfAssociationBoost = .15;
+  await runVectorRecall();
+  expect(recallDebug.bm25[0].reasons).toContain('同事件 E');
+  expect(recallDebug.bm25[0].reasons).not.toContain('同场 甲');
+  expect(vi.mocked(embed.rerankDocuments).mock.calls.map(c => c[1][0])).toEqual(['A 原文', 'A 原文', 'C 原文', 'A 原文', 'C 原文']);
 });

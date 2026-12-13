@@ -104,10 +104,14 @@ export interface VectorEndpoint {
  *  ③ 仅向量摘要须过 embeddingThreshold；四档合计 ≤ finalRecallCount。
  */
 export interface VectorRecallSettings {
+  /** 本地场景加分与 RRF 补位优先级各自独立。 */
+  localContextEnabled: boolean;
+  localParticipantWeight: number;
+  /** 保留旧设置键，仅用于本地同事件加分。 */
+  rrfAssociationBoost: number;
   rrfContextEnabled: boolean;
   rrfOtherEmbeddingThreshold: number;
   rrfBm25Exemption: number;
-  rrfAssociationBoost: number;
   /** 召回内容注入深度:D0 最贴近最新输入,数字越大越靠前。 */
   injectionDepth: number;
   /** 向量候选数:纯按 embedding 相似度取 top-N(不套阈值过滤) */
@@ -137,6 +141,27 @@ export interface VectorRecallSettings {
    */
   minAiFloors: number;
 }
+
+export const RECALL_DEFAULTS: Readonly<VectorRecallSettings> = {
+  localContextEnabled: true,
+  localParticipantWeight: 0.45,
+  injectionDepth: DEFAULT_RECALL_INJECTION_DEPTH,
+  rerankCandidates: 20,
+  bm25Candidates: 20,
+  pageRankEnabled: true,
+  fusionCandidates: 20,
+  bm25Count: 2,
+  rrfCount: 0,
+  rrfContextEnabled: true,
+  rrfOtherEmbeddingThreshold: 0.9,
+  rrfBm25Exemption: 5,
+  rrfAssociationBoost: 0.15,
+  embeddingThreshold: 0.8,
+  rerankThreshold: 0.9,
+  fullTextCount: 2,
+  finalRecallCount: 5,
+  minAiFloors: 30,
+};
 
 /** 向量记忆设置。embedding 为基准,rerank/queryRewrite 的 url 留空则整体复用 embedding。 */
 export interface VectorSettings {
@@ -379,24 +404,7 @@ function defaults(): ApiSettings {
       queryRewrite: { url: '', key: '', model: 'Qwen/Qwen3.5-27B', timeoutSec: 90, retries: 1 },
       queryRewriteJailbreak: false,
       queryRewriteMaxTokens: 8192,
-      recall: {
-        injectionDepth: DEFAULT_RECALL_INJECTION_DEPTH,
-        rerankCandidates: 20,
-        bm25Candidates: 20,
-        pageRankEnabled: true,
-        fusionCandidates: 20,
-        bm25Count: 2,
-        rrfCount: 0,
-        rrfContextEnabled: true,
-        rrfOtherEmbeddingThreshold: 0.9,
-        rrfBm25Exemption: 5,
-        rrfAssociationBoost: 0.15,
-        embeddingThreshold: 0.8,
-        rerankThreshold: 0.9,
-        fullTextCount: 2,
-        finalRecallCount: 5,
-        minAiFloors: 30,
-      },
+      recall: { ...RECALL_DEFAULTS },
     },
     channels: [],
     assignments: { summary: '', resummary: '' },
@@ -515,6 +523,15 @@ function normalize(raw: unknown): ApiSettings {
   // 召回注入深度:非负整数;老配置缺失、非法或输入框暂时为空时回退 D0。
   merged.vector.recall.injectionDepth = normalizeRecallInjectionDepth(merged.vector.recall.injectionDepth);
   merged.vector.recall.pageRankEnabled = merged.vector.recall.pageRankEnabled !== false;
+  // 1.4.76 及以前共用一个开关。仅首次缺新字段时继承，显式关闭始终保留。
+  const recall = merged.vector.recall;
+  recall.rrfContextEnabled = recall.rrfContextEnabled !== false;
+  recall.localContextEnabled = typeof rv.recall?.localContextEnabled === 'boolean'
+    ? rv.recall.localContextEnabled : recall.rrfContextEnabled;
+  recall.localParticipantWeight = Number.isFinite(recall.localParticipantWeight)
+    ? Math.max(0, Math.min(1.8, recall.localParticipantWeight)) : RECALL_DEFAULTS.localParticipantWeight;
+  recall.rrfAssociationBoost = Number.isFinite(recall.rrfAssociationBoost)
+    ? Math.max(0, Math.min(.5, recall.rrfAssociationBoost)) : RECALL_DEFAULTS.rrfAssociationBoost;
   // 兼容旧候选预算，原 BM25 名额用于本地混合检索，显式设置的 0 继续生效。
   if (rv.recall?.fusionCandidates === undefined) merged.vector.recall.fusionCandidates = merged.vector.recall.rerankCandidates;
   merged.vector.recall = normalizeHybridLimits(merged.vector.recall);

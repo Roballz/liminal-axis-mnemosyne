@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import Collapsible from '@/components/Collapsible.vue';
+import RecallSettings from './RecallSettings.vue';
 import KnowledgePanel from '@/components/KnowledgePanel.vue';
 import ConfirmDialog from '@/components/ConfirmDialog.vue';
 import BbsSelect from '@/components/BbsSelect.vue';
@@ -1461,150 +1462,12 @@ function exportPublicApiDocument() {
 
         <hr class="bbs-rule" />
 
-        <!-- 召回参数:机制说明 + 进阶旋钮整体折叠,默认收起,不淹没上方端点配置。 -->
-        <Collapsible title="召回参数" :open="false">
-          <div class="bbs-vec-recall" :class="{ 'is-disabled': !apiSettings.vector.enabled }">
-            <p class="bbs-field-hint">
-              向量按语义取候选，本地混合按 BM25 分词、人物与别名、事件、概念和伏笔取候选。RRF 按两路名次去重融合，再送入重排。
-              先选原文，再按本地混合榜、RRF 榜、向量榜的顺序补摘要，合计不超过「注入总数」。
-            </p>
-
-            <p class="bbs-field-hint">
-              生成前用小模型(上方「Query 重写」)把当前剧情重写成多条检索 query,多路召回更全面。
-              <strong>查询重写为召回必经步骤,须配好「Query 重写」模型;未配或重写失败则本回合不召回。</strong>
-              每回合多一次小模型请求(略增延迟)。
-            </p>
-
-          <label class="bbs-num-row">
-            <span class="bbs-field-label">召回注入深度</span>
-            <input
-              v-model.number="apiSettings.vector.recall.injectionDepth"
-              class="bbs-input bbs-num"
-              type="number"
-              min="0"
-              step="1"
-              :disabled="!apiSettings.vector.enabled"
-            />
-          </label>
-          <p class="bbs-field-hint">召回内容注入到聊天中的深度。0 = D0,最贴近最新用户输入;数字越大越靠前。</p>
-
-          <label class="bbs-num-row">
-            <span class="bbs-field-label">向量候选数</span>
-            <input
-              v-model.number="apiSettings.vector.recall.rerankCandidates"
-              class="bbs-input bbs-num"
-              type="number"
-              min="1"
-              :disabled="!apiSettings.vector.enabled"
-            />
-          </label>
-          <p class="bbs-field-hint">按 embedding 相似度取前 N 条。本地混合关闭时沿用原来的候选重排路线。</p>
-
-          <label class="bbs-num-row">
-            <span class="bbs-field-label">本地混合候选数</span>
-            <input v-model.number="apiSettings.vector.recall.bm25Candidates" class="bbs-input bbs-num" type="number" min="0" max="200" step="1" :disabled="!apiSettings.vector.enabled" />
-          </label>
-          <p class="bbs-field-hint">沿用原 BM25 候选数，设为 0 关闭本地路。只查当前聊天的有效摘要，不额外调用模型。旧摘要仍可通过分词、人物别名和已有事件关联命中。</p>
-          <label class="bbs-num-row">
-            <span class="bbs-field-label">PageRank 关联召回</span>
-            <input v-model="apiSettings.vector.recall.pageRankEnabled" type="checkbox" :disabled="!apiSettings.vector.enabled || apiSettings.vector.recall.bm25Candidates <= 0" />
-          </label>
-          <p class="bbs-field-hint">从直接命中的摘要出发，沿人物、事件、概念和伏笔查找两轮，为相关摘要加分。仅靠关联入选的摘要最多占本地候选数的四分之一（向上取整）。可在「本地混合候选」查看加分依据。</p>
-          <label class="bbs-num-row">
-            <span class="bbs-field-label">融合后重排候选上限</span>
-            <input v-model.number="apiSettings.vector.recall.fusionCandidates" class="bbs-input bbs-num" type="number" min="0" max="200" step="1" :disabled="!apiSettings.vector.enabled || apiSettings.vector.recall.bm25Candidates <= 0" />
-          </label>
-          <p class="bbs-field-hint">RRF 榜取前 N 条送入重排，重点问题的邻楼可额外加入。0 表示不重排，候选仍可按各榜补摘要。</p>
-          <label class="bbs-num-row">
-            <span class="bbs-field-label">最大本地混合摘要数</span>
-            <input v-model.number="apiSettings.vector.recall.bm25Count" class="bbs-input bbs-num" type="number" min="0" max="200" step="1" :disabled="!apiSettings.vector.enabled || apiSettings.vector.recall.bm25Candidates <= 0" />
-          </label>
-          <p class="bbs-field-hint">已升原文的条目不占此额度。设为 0 时本地候选仍参与融合，不单独保留摘要名额。</p>
-          <label class="bbs-num-row">
-            <span class="bbs-field-label">最大 RRF 摘要数</span>
-            <input v-model.number="apiSettings.vector.recall.rrfCount" class="bbs-input bbs-num" type="number" min="0" max="200" step="1" :disabled="!apiSettings.vector.enabled || apiSettings.vector.recall.bm25Candidates <= 0" />
-          </label>
-          <p class="bbs-field-hint">从完整融合榜跳过已选条目补摘要，不受重排上限和向量阈值限制。0 只关闭 RRF 摘要补位，不影响两路融合。</p>
-
-          <label class="bbs-num-row"><span class="bbs-field-label">当前人物／事件优先</span><input v-model="apiSettings.vector.recall.rrfContextEnabled" :disabled="!apiSettings.vector.enabled || apiSettings.vector.recall.bm25Candidates <= 0" type="checkbox" /></label>
-          <p class="bbs-field-hint">开启后，当前在场人物和关联事件可为本地候选加分。关闭后仍按检索人物名单、多字称呼和事件匹配。单字主名须在检索或在场名单中明确列出。下方两个例外仅影响 RRF 摘要补位。</p>
-          <label class="bbs-num-row"><span class="bbs-field-label">非在场摘要高相关阈值</span><input v-model.number="apiSettings.vector.recall.rrfOtherEmbeddingThreshold" :disabled="!apiSettings.vector.enabled || apiSettings.vector.recall.bm25Candidates <= 0 || !apiSettings.vector.recall.rrfContextEnabled || apiSettings.vector.recall.rrfCount <= 0" class="bbs-input bbs-num" type="number" min="0" max="1" step="0.01" /></label>
-          <label class="bbs-num-row"><span class="bbs-field-label">本地混合例外前 N 名</span><input v-model.number="apiSettings.vector.recall.rrfBm25Exemption" :disabled="!apiSettings.vector.enabled || apiSettings.vector.recall.bm25Candidates <= 0 || !apiSettings.vector.recall.rrfContextEnabled || apiSettings.vector.recall.rrfCount <= 0" class="bbs-input bbs-num" type="number" min="0" max="200" step="1" /></label>
-          <p class="bbs-field-hint">非在场且未公开的摘要，向量分达到上方阈值，或位于本地混合前 N 名，也进入优先候选。N 为 0 时关闭本地混合例外。</p>
-          <label class="bbs-num-row"><span class="bbs-field-label">本地事件关联权重</span><input v-model.number="apiSettings.vector.recall.rrfAssociationBoost" :disabled="!apiSettings.vector.enabled || apiSettings.vector.recall.bm25Candidates <= 0 || !apiSettings.vector.recall.rrfContextEnabled" class="bbs-input bbs-num" type="number" min="0" max="0.5" step="0.05" /></label>
-          <p class="bbs-field-hint">只影响当前事件的关联加分。多个事件重叠时取最高一项。设为 0 仍可按查询中的事件名检索。</p>
-
-          <label class="bbs-num-row">
-            <span class="bbs-field-label">Embedding 阈值</span>
-            <input
-              v-model.number="apiSettings.vector.recall.embeddingThreshold"
-              class="bbs-input bbs-num"
-              type="number"
-              step="0.01"
-              min="0"
-              max="1"
-              :disabled="!apiSettings.vector.enabled"
-            />
-          </label>
-          <p class="bbs-field-hint">向量摘要的准入门槛(0~1)，不限制独立本地混合、RRF 摘要，也不阻止候选通过 rerank 升原文。</p>
-
-          <label class="bbs-num-row">
-            <span class="bbs-field-label">Rerank 阈值</span>
-            <input
-              v-model.number="apiSettings.vector.recall.rerankThreshold"
-              class="bbs-input bbs-num"
-              type="number"
-              step="0.01"
-              min="0"
-              max="1"
-              :disabled="!apiSettings.vector.enabled"
-            />
-          </label>
-          <p class="bbs-field-hint">rerank 得分 ≥ 此值的发原文全文,低于此但过 embedding 阈值的退为发摘要(0~1)。</p>
-
-          <label class="bbs-num-row">
-            <span class="bbs-field-label">最大原文数</span>
-            <input
-              v-model.number="apiSettings.vector.recall.fullTextCount"
-              class="bbs-input bbs-num"
-              type="number"
-              min="0"
-              :disabled="!apiSettings.vector.enabled"
-            />
-          </label>
-          <p class="bbs-field-hint">全文档最多取几条发原文(其余即便过 rerank 阈值也退为摘要)。</p>
-
-          <label class="bbs-num-row">
-            <span class="bbs-field-label">注入总数</span>
-            <input
-              v-model.number="apiSettings.vector.recall.finalRecallCount"
-              class="bbs-input bbs-num"
-              type="number"
-              min="0"
-              :disabled="!apiSettings.vector.enabled"
-            />
-          </label>
-          <p class="bbs-field-hint">原文 + 本地混合摘要 + RRF 摘要 + 向量摘要的合计上限；不足不强行填满。按上述顺序分配，向量补余量。知识库继续使用独立额度。</p>
-          <p class="bbs-field-hint">重排失败沿用原生向量回退：余弦分仍可能满足原文阈值；本地混合独有命中只补摘要，不用本地混合/RRF 分数升原文。</p>
-
-          <label class="bbs-num-row">
-            <span class="bbs-field-label">起召 AI 楼数</span>
-            <input
-              v-model.number="apiSettings.vector.recall.minAiFloors"
-              class="bbs-input bbs-num"
-              type="number"
-              min="0"
-              :disabled="!apiSettings.vector.enabled"
-            />
-          </label>
-          <p class="bbs-field-hint">
-            当前聊天 AI 消息数少于此值时不触发召回(0=不限制)。早期剧情旧记忆少,跳过可省额度/延迟。
-            另:当所有消息都还在滑动窗口内全文发送时也会自动跳过(无窗口外旧楼可召);「带数据建新对话」的旧档不受此限,始终召回。
-          </p>
-          </div>
-        </Collapsible>
-
-        <hr class="bbs-rule" />
+        <template v-if="apiSettings.vector.enabled">
+          <Collapsible title="召回参数" :open="false">
+            <RecallSettings />
+          </Collapsible>
+          <hr class="bbs-rule" />
+        </template>
 
         <!-- 索引维护:把当前聊天的叶子摘要补建/对账进向量库 -->
         <KnowledgePanel />
@@ -1687,6 +1550,7 @@ function exportPublicApiDocument() {
               </ul>
               <p v-else class="bbs-dbg-empty">无</p>
               <p v-if="recallDebug.queries.length" class="bbs-field-hint">检索人物（PEOPLE） · {{ recallDebug.queryPeople === undefined ? '未返回或格式有误' : recallDebug.queryPeople.join('、') || '无' }}</p>
+              <p v-if="recallDebug.context" class="bbs-field-hint">当前在场：{{ recallDebug.context.participants.join('、') || '未确定' }}；相关事件：{{ recallDebug.context.eventIds.join('、') || '无' }}</p>
             </Collapsible>
 
             <Collapsible :title="`2 · 向量候选 · ${recallDebug.embedding.length} 条`" :open="false">
@@ -1749,7 +1613,6 @@ function exportPublicApiDocument() {
             </Collapsible>
 
             <Collapsible v-if="recallDebug.contextRanked?.length" title="RRF 摘要补位顺序" :open="false">
-              <p v-if="recallDebug.context" class="bbs-field-hint">当前在场：{{ recallDebug.context.participants.join('、') || '未确定' }}；相关事件：{{ recallDebug.context.eventIds.join('、') || '无' }}</p>
               <ul class="bbs-dbg-cards"><li v-for="(h, i) in recallDebug.contextRanked" :key="i" class="bbs-dbg-card"><div>第 {{ i + 1 }} 名 · {{ h.source }} · {{ h.reason }} · {{ h.score.toFixed(5) }}</div><p class="bbs-dbg-prev">{{ h.preview }}</p></li></ul>
             </Collapsible>
             <Collapsible title="6 · 最终注入" :open="false">

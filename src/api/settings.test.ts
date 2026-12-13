@@ -135,3 +135,19 @@ it('旧存储缺失备用渠道或首选备用相同时关闭切换', async () =
   expect(apiSettings.fallbacks.summary).toEqual({ enabled: false, channelId: '' });
   expect(apiSettings.fallbacks.resummary).toEqual({ enabled: false, channelId: 'a' });
 });
+
+it.each([true, false])('旧场景开关 %s 迁移到两组偏好，关闭隐藏后数值和独立状态仍能保存', async enabled => {
+  mock.ctx.extensionSettings.mnemosyne_daily = { vector: { recall: {
+    rrfContextEnabled: enabled, rrfAssociationBoost: .25, rrfBm25Exemption: 3, rrfOtherEmbeddingThreshold: .83,
+  } } };
+  let settings = await import('./settings'); settings.hydrateSettings();
+  const cfg = settings.apiSettings.vector.recall;
+  expect(cfg).toMatchObject({ localContextEnabled: enabled, rrfContextEnabled: enabled, localParticipantWeight: .45 });
+  cfg.localContextEnabled = !enabled;
+  cfg.localParticipantWeight = 0;
+  settings.flushSettingsNow();
+  vi.resetModules();
+  settings = await import('./settings'); settings.hydrateSettings();
+  expect(settings.apiSettings.vector.recall).toMatchObject({ localContextEnabled: !enabled, rrfContextEnabled: enabled,
+    localParticipantWeight: 0, rrfAssociationBoost: .25, rrfBm25Exemption: 3, rrfOtherEmbeddingThreshold: .83 });
+});

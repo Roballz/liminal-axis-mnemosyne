@@ -160,3 +160,19 @@ it('单条改标签只写差量，重开和删除后均不残留旧词', async (
     expect((await new LexicalIndex().search({ ...req, documents: [req.documents[1]] })).hits).toEqual([]);
   } finally { serialize.mockRestore(); }
 });
+
+it('同场权重按比例生效，明确检索的人物不重复加分，重叠事件也只取一次', async () => {
+  const index = new LexicalIndex(), req = request();
+  req.queries = ['NOHIT'];
+  req.documents[0].tags = { participants: ['林秋'], eventIds: ['E', 'E2'] };
+  const score = async (participantWeight: number, eventIds: string[] = [], queryPeople: string[] = []) =>
+    (await index.search({ ...req, local: { participantWeight, queryPeople,
+      context: { participants: ['林秋'], eventIds, planIds: [] } } })).hits[0]?.score ?? 0;
+  expect(await score(0)).toBe(0);
+  const base = await score(.45);
+  expect(base).toBeGreaterThan(0);
+  expect(await score(.9)).toBeCloseTo(base * 2);
+  expect(await score(.9, [], ['林秋'])).toEqual(await score(0, [], ['林秋']));
+  expect(await score(0, ['E', 'E2'])).toBeCloseTo(await score(0, ['E']));
+  await index.flushPending();
+});

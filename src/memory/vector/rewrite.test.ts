@@ -81,7 +81,7 @@ it.each([
   const derive = vi.spyOn(apply, 'deriveMemory');
   const hints = vi.spyOn(bridge, 'currentEventHints').mockReturnValue([{ id: 'sent', title: '请求前事件', status: 'open' }]);
   Object.assign(apiSettings.vector.queryRewrite, { url: 'https://synthetic.invalid/v1', model: 'synthetic' });
-  apiSettings.vector.recall.rrfContextEnabled = contextOn;
+  apiSettings.vector.recall.localContextEnabled = contextOn;
   const send = vi.spyOn(transport, 'fetchWithTimeoutRetry').mockImplementation(async () => {
     hints.mockReturnValue([{ id: 'late', title: '请求后事件', status: 'open' }]);
     return Response.json({ choices: [{ message: { content: 'Q: 合成问题\nCONTEXT: {"participants":[],"eventIds":["sent","late"]}' } }] });
@@ -89,7 +89,7 @@ it.each([
   const result = await rewriteQuery(undefined, chat);
   expect(derive.mock.calls.map(call => call[1])).toEqual(cutoffs);
   expect(hints).toHaveBeenCalledTimes(contextOn ? 1 : 0);
-  expect(result.context?.eventIds).toEqual(contextOn ? ['sent'] : []);
+  expect(result.context?.eventIds).toEqual(contextOn ? ['sent'] : undefined);
   const messages = JSON.parse(send.mock.calls[0][1].body as string).messages;
   const snapshot = messages.filter((m: any) => m.role !== 'system').map((m: any) => m.content).join('\n');
   expect(snapshot).toContain('截止前人物');
@@ -122,4 +122,35 @@ it('keeps a single focus after query deduplication and ignores ambiguous or disc
   expect(parsed).toMatchObject({ queries: ['场地', '交接', '人物'], focusQueryIndex: 1 });
   expect(parseResponse('Q*: 甲\nQ*: 乙')).toEqual({ intent: '', queries: ['甲', '乙'] });
   expect(parseResponse('Q: 1\nQ: 2\nQ: 3\nQ: 4\nQ: 5\nQ: 6\nQ*: 7').focusQueryIndex).toBeUndefined();
+});
+
+it.each([
+  { local: false, rrf: true, count: 1, people: true, events: false },
+  { local: true, rrf: false, count: 0, people: true, events: true },
+  { local: false, rrf: true, count: 0, people: false, events: false },
+  { local: true, rrf: false, count: 1, people: false, events: true, weight: 0 },
+  { local: true, rrf: true, count: 1, people: false, events: false, candidates: 0 },
+])('本地=$local、RRF=$rrf、补位=$count 时按需请求在场名单和事件目录', async ({
+  local, rrf, count, people, events, weight = .45, candidates = 20,
+}) => {
+  const chat = [message(true, '检索前情')];
+  vi.spyOn(host, 'getContext').mockReturnValue({ chat, name1: '主角', getRequestHeaders: () => ({}) } as any);
+  vi.spyOn(engine, 'resolveKeepStart').mockReturnValue(0);
+  const hints = vi.spyOn(bridge, 'currentEventHints').mockReturnValue([{ id: 'E', title: '测试事件', status: 'open' }]);
+  Object.assign(apiSettings.vector.recall, { localContextEnabled: local, localParticipantWeight: weight,
+    rrfContextEnabled: rrf, rrfCount: count, bm25Candidates: candidates });
+  Object.assign(apiSettings.vector.queryRewrite, { url: 'https://synthetic.invalid/v1', model: 'synthetic' });
+  const send = vi.spyOn(transport, 'fetchWithTimeoutRetry').mockResolvedValue(Response.json({
+    choices: [{ message: { content: 'Q: 旧事\nPEOPLE: ["凌"]\nCONTEXT: {"participants":["主角"],"eventIds":["E"]}' } }],
+  }));
+  const result = await rewriteQuery();
+  const messages = JSON.parse(send.mock.calls[0][1].body as string).messages;
+  expect(messages.at(-1).content.includes('CONTEXT:')).toBe(people || events);
+  expect(messages[0].content.includes('participants 只填主名')).toBe(people);
+  expect(messages[0].content.includes('测试事件')).toBe(events);
+  expect(hints).toHaveBeenCalledTimes(events ? 1 : 0);
+  expect(result.queryPeople).toEqual(['凌']);
+  expect(result.context).toEqual(people || events ? {
+    participants: people ? ['主角'] : [], eventIds: events ? ['E'] : [], planIds: [],
+  } : undefined);
 });

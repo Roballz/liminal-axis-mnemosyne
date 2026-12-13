@@ -3,7 +3,7 @@ import { prioritizeRrf } from './contextRecall';
 import { abortable } from './abort';
 import type { SummaryTags } from '../contextTags';
 import { memory } from '../store';
-import { dailyInstalled, syncDaily, canonicalLeaves, recallHostVersion, currentEventHints } from '@/mnemosyne/bridge';
+import { dailyInstalled, syncDaily, canonicalLeaves, recallHostVersion } from '@/mnemosyne/bridge';
 import { activeLibrary } from '@/mnemosyne/db';
 import { current } from '@/mnemosyne/canonical';
 import { fingerprint as digest } from '@/mnemosyne/model';
@@ -29,7 +29,7 @@ import { vecSearch } from './store';
 import { deriveMemory, getLeaf, leafValid } from '../apply';
 import { MEMORY_BRIEFING_NOTE, MEMORY_BRIEFING_END } from '../prompts';
 import { embedTexts, encodeFloat32Base64, rerankDocuments } from './embed';
-import { recallInputChat, rewriteQuery, type RewriteResult } from './rewrite';
+import { queryContextRequest, recallInputChat, rewriteQuery, type RewriteResult } from './rewrite';
 import { collectLeaves, ensureRecallIndex } from './index';
 import { searchBm25 } from './bm25';
 import { candidateKey, fuseCandidates, normalizeHybridLimits, selectRecall, type HybridHit, type RankedHit } from './hybrid';
@@ -180,7 +180,8 @@ function recallParamFingerprint(cfg: typeof apiSettings.vector.recall): string {
     cfg.fusionCandidates,
     cfg.bm25Count,
     cfg.rrfCount,
-    cfg.rrfContextEnabled, cfg.rrfOtherEmbeddingThreshold, cfg.rrfBm25Exemption, cfg.rrfAssociationBoost,
+    cfg.localContextEnabled, cfg.localParticipantWeight, cfg.rrfAssociationBoost,
+    cfg.rrfContextEnabled, cfg.rrfOtherEmbeddingThreshold, cfg.rrfBm25Exemption,
     cfg.embeddingThreshold,
     cfg.rerankThreshold,
     cfg.fullTextCount,
@@ -404,7 +405,8 @@ async function executeVectorRecall(signal: AbortSignal): Promise<void> {
   const roster = tailChangesPeople ? deriveMemory(chat) : memory;
   const people = [{ name: ctx.name1 ?? '', aliases: roster.protagonist.aliases }, ...roster.npcs]
     .filter(p => p.name).map(p => ({ name: p.name, aliases: p.aliases ? [...p.aliases] : undefined }));
-  const cacheKey = sourceKey && knowledgeStoreReady && (!dailyInstalled() || canonicalView) ? `hybrid-v11|${await digest([
+  const contextRequest = queryContextRequest(cfg, summaryWanted);
+  const cacheKey = sourceKey && knowledgeStoreReady && (!dailyInstalled() || canonicalView) ? `hybrid-v12|${await digest([
     database, scopes, sourceKey, settingsAtStart, fingerprint, summaryWanted, leafVersion,
     canonicalView ? [canonicalLib!.db.name, canonicalView.branch.story, canonicalView.branch.id,
       canonicalPolicy] : null,
@@ -419,7 +421,7 @@ async function executeVectorRecall(signal: AbortSignal): Promise<void> {
     }),
     // Every plan input is already included in the exact leaf/delta snapshot
     // above. Replaying the entire chat just to hash its derived plans is redundant.
-    ctx.name1, ctx.name2, people, memory.summaries, now, eventCards, cfg.rrfContextEnabled ? currentEventHints() : null,
+    ctx.name1, ctx.name2, people, memory.summaries, now, eventCards, contextRequest.events ?? null,
   ])}` : null;
   if (!stillCurrent()) return;
   const cached = cacheKey ? loadRecallCache() : null;
@@ -459,7 +461,7 @@ async function executeVectorRecall(signal: AbortSignal): Promise<void> {
 
   // 1) 查询重写(强制启用,无降级):得多条 query 向量 + rerank 用的 query 文本。
   // 重写失败/无 query 会抛错 → 落到外层 catch,清空注入槽、结束本次召回。
-  const { queryVectors, rerankQuery, queries, queryPeople, context, focusQueryIndex } = await resolveQueryVectors(signal, chat);
+  const { queryVectors, rerankQuery, queries, queryPeople, context, focusQueryIndex } = await resolveQueryVectors(signal, chat, contextRequest);
   if (!stillCurrent()) return;
   if (!queryVectors.length) {
     throw new Error('Embedding 未产出查询向量');
@@ -505,7 +507,8 @@ async function executeVectorRecall(signal: AbortSignal): Promise<void> {
           });
         },
         local: { people, queryPeople, pageRankEnabled: cfg.pageRankEnabled, events: safeEvents.map(c => ({ id: c.chain.id, title: c.meta.title })),
-          context: cfg.rrfContextEnabled ? context : undefined, eventWeight: cfg.rrfAssociationBoost },
+          context: cfg.localContextEnabled ? context : undefined,
+          participantWeight: cfg.localParticipantWeight, eventWeight: cfg.rrfAssociationBoost },
         queries: [user ? cleanBody(user.mes) : '', ...queries], exclude, topK: cfg.bm25Candidates }, signal, canonicalView ? leafVersion + JSON.stringify([...memberEvents]) : undefined);
     })() : Promise.resolve(undefined),
     vectorWanted ? vecSearch(database, scopes, queryVectors, {
@@ -609,7 +612,10 @@ async function executeVectorRecall(signal: AbortSignal): Promise<void> {
     if (!stillCurrent()) return;
 
     // 4) 分档 + 上限(now = 故事内最新时间,作相对时间参照点,对齐历史摘要注入)
-    const contextRanked = prioritizeRrf(fused, bm25Results, context, cfg, lexicalWanted && !bm25Failed, personNames(people).resolve);
+    const contextRanked = cfg.rrfCount > 0 && fused.length
+      ? prioritizeRrf(fused, bm25Results, context, cfg,
+        cfg.rrfContextEnabled && context?.participants.length ? personNames(people).resolve : undefined)
+      : [];
     setRecallContext(context, contextRanked, source);
     selected = selectRecall(ranked, bm25Results, hybridEnabled ? results : ranked, cfg, contextRanked);
     ({ text: summaryText, tiers } = buildRecallText(selected, selfScope, now, neighbors));
@@ -743,11 +749,12 @@ function recordRerankDebug(
  * 重写失败 / 无 query → 直接抛错,由 runVectorRecall 结束本次召回(不再降级为单 query)。
  */
 async function resolveQueryVectors(
-  signal?: AbortSignal,
-  chat?: STMessage[],
+  signal: AbortSignal,
+  chat: STMessage[],
+  contextRequest: ReturnType<typeof queryContextRequest>,
 ): Promise<RewriteResult & { queryVectors: string[]; rerankQuery: string }> {
   setRecallStatus('进行中…Query 重写');
-  const rewrite = await rewriteQuery(signal, chat);
+  const rewrite = await rewriteQuery(signal, chat, contextRequest);
   signal?.throwIfAborted();
   setRecallRewrite(rewrite);
   const { intent, queries } = rewrite;

@@ -9,6 +9,7 @@ export interface LocalQuery {
   queryPeople?: string[];
   events?: { id: string; title: string }[];
   context?: RecallContext;
+  participantWeight?: number;
   eventWeight?: number;
 }
 type Field = keyof LocalFields;
@@ -117,6 +118,7 @@ export class RecallTagIndex {
       groups.set(group, contributions);
     }
     // 先处理明确检索的人物，再处理同场偏好。同一人的别名无需重复遍历命中摘要。
+    const participantWeight = options.participantWeight ?? .45;
     const visited = new Set<string>();
     const person = (term: string, explicit: boolean) => {
       if (!term || visited.has(term)) return;
@@ -128,7 +130,7 @@ export class RecallTagIndex {
         const postings = this.postings.get(form);
         const label = form === term ? form : term + '→' + form;
         if (explicit && form !== term && !singleChar.test(form)) expanded.set(form, label);
-        record(group, postings?.get('participants'), explicit ? 1.8 : .45, (explicit ? '在场 ' : '同场 ') + label, explicit);
+        record(group, postings?.get('participants'), explicit ? 1.8 : participantWeight, (explicit ? '在场 ' : '同场 ') + label, explicit);
         if (explicit) record(group, postings?.get('mentioned'), 1.4, '提及 ' + label);
       }
     };
@@ -140,7 +142,7 @@ export class RecallTagIndex {
       record('term:' + term, postings?.get('hooks'), 2.5, '伏笔 ' + term);
     }
     for (const term of options.queryPeople ?? []) person(nameKey(term), true);
-    for (const term of options.context?.participants ?? []) person(nameKey(term), false);
+    if (participantWeight > 0) for (const term of options.context?.participants ?? []) person(nameKey(term), false);
     // Multiple segments of one event can overlap. Count only the strongest
     // current-event match per summary.
     for (const event of options.events ?? []) {

@@ -1,5 +1,5 @@
 import { currentEventHints } from '@/mnemosyne/bridge';
-import { textList, type RecallContext } from '../contextTags';
+import { textList, type EventHint, type RecallContext } from '../contextTags';
 /**
  * 向量召回的查询重写(Query Rewrite)。
  *
@@ -99,7 +99,7 @@ function findSnapshotCut(chat: STMessage[], windowStart: number): number {
  *  - 状态快照不独立成 system,而是**拼进对话消息正文**(放在 cut 点前一条之后、洞楼之前),
  *    保持中间无 system,从而兼容「system 只能在开头」的渠道。
  */
-function buildMessages(chat: STMessage[], ctx: STContext): { messages: ChatMsg[]; eventIds: Set<string> } {
+function buildMessages(chat: STMessage[], ctx: STContext, request: ContextRequest): { messages: ChatMsg[]; eventIds: Set<string> } {
   const windowStart = resolveKeepStart(chat);
   const cut = findSnapshotCut(chat, windowStart);
   // Synchronous, request-local reuse. A full-chat catalog and an earlier cutoff
@@ -121,9 +121,14 @@ function buildMessages(chat: STMessage[], ctx: STContext): { messages: ChatMsg[]
     const jb = apiSettings.prompts.jailbreak.trim() || JAILBREAK_PROMPT;
     if (jb) systemContent = `${jb}\n\n${systemContent}`;
   }
-  const contextOn = apiSettings.vector.recall.rrfContextEnabled;
-  const catalog = contextOn ? contextCatalog(chat, stateAt(chat.length), ctx) : undefined;
-  if (catalog) systemContent += `\n${CONTEXT_PROTOCOL}\n可引用事项目录：${JSON.stringify(catalog)}`;
+  const protocol = contextProtocol(request);
+  if (protocol) {
+    const catalog = {
+      participants: request.people ? contextParticipants(chat, stateAt(chat.length), ctx) : undefined,
+      events: request.events,
+    };
+    systemContent += `\n${protocol}\n可引用事项目录：${JSON.stringify(catalog)}`;
+  }
   const messages: ChatMsg[] = [{ role: 'system', content: systemContent }];
 
   // 平铺窗口对话(纯 user/assistant),记录原 msgIndex 以定位快照插入点
@@ -164,8 +169,8 @@ function buildMessages(chat: STMessage[], ctx: STContext): { messages: ChatMsg[]
   for (const c of convo) messages.push({ role: c.role, content: c.content });
 
   // 收尾提示词
-  messages.push({ role: 'user', content: QUERY_REWRITE_TAIL + (contextOn ? `\n${CONTEXT_PROTOCOL}` : '') });
-  return { messages, eventIds: new Set(catalog?.events.map(event => event.id) ?? []) };
+  messages.push({ role: 'user', content: QUERY_REWRITE_TAIL + (protocol ? `\n${protocol}` : '') });
+  return { messages, eventIds: new Set(request.events?.map(event => event.id) ?? []) };
 }
 
 /** 保持原 Query 路径语义:只移除端点后缀,由宿主追加 /chat/completions,不自动补 /v1。 */
@@ -258,7 +263,7 @@ export function recallInputChat(chat: STMessage[]): STMessage[] {
  * 仅传输改走宿主低层 /generate 转发;不调用 generateRaw、不使用主 API 预设。
  * 渠道地址/密钥仍按原设置解析,可留空复用 embedding。
  */
-export async function rewriteQuery(signal?: AbortSignal, inputChat?: STMessage[]): Promise<RewriteResult> {
+export async function rewriteQuery(signal?: AbortSignal, inputChat?: STMessage[], request = queryContextRequest()): Promise<RewriteResult> {
   const ep = resolveVectorModel('queryRewrite');
   if (!ep.model) throw new Error('Query 重写模型未配置');
   const baseUrl = chatCompletionsBase(ep.url);
@@ -269,7 +274,7 @@ export async function rewriteQuery(signal?: AbortSignal, inputChat?: STMessage[]
   const chat = inputChat ?? recallInputChat(ctx?.chat ?? []);
   if (!chat.length) throw new Error('无对话上下文可重写');
 
-  const { messages, eventIds } = buildMessages(chat, ctx);
+  const { messages, eventIds } = buildMessages(chat, ctx, request);
   const queryParams = {
     temperature: 0.1,
     top_p: 0.8,
@@ -318,7 +323,9 @@ export async function rewriteQuery(signal?: AbortSignal, inputChat?: STMessage[]
 
   const parsed = parseResponse(raw);
   if (!parsed.queries.length) throw new Error('Query 重写未解析出任何检索 query');
+  if (!request.people && !request.events) delete parsed.context;
   if (parsed.context) {
+    if (!request.people) parsed.context.participants = [];
     // Restrict the answer to the exact directory sent with this request. The
     // recall caller still verifies its host/branch/settings before using it.
     parsed.context.eventIds = parsed.context.eventIds.filter(id => eventIds.has(id));
@@ -326,12 +333,40 @@ export async function rewriteQuery(signal?: AbortSignal, inputChat?: STMessage[]
   return parsed;
 }
 
-const CONTEXT_PROTOCOL = `本轮在 PEOPLE 行之后追加一行 CONTEXT: {"participants":["当前正文实际在场人物的规范名字"],"eventIds":[]}。
-只从最新正文判断当前场景，participants 只填主名，仅被提及或只出现在历史摘要中的人不算在场，身份不明时留空。高概率相关才填事件ID，只能引用目录已有ID，拿不准留空。没有相关事件时 eventIds 为空。计划/悬念关联已停用，不输出 planIds。
-事件ID只用于额外召回偏好，不写入 Q，不因目录出现某事件就让所有查询围绕它，仍保持原有多角度检索。`;
-function contextCatalog(chat: STMessage[], st: ReturnType<typeof deriveMemory>, ctx: STContext) {
-  return {
-    participants: [...new Set([ctx.name1, ctx.name2, ...st.npcs.map(n => n.name), ...chat.flatMap(m => getLeaf(m)?.tags?.participants ?? [])].filter((s): s is string => !!s))].slice(0, 200),
-    events: currentEventHints(),
-  };
+interface ContextRequest { people: boolean; events?: EventHint[] }
+
+/** Both preferences share one Query request. Reuse its exact event directory for the cache key. */
+export function queryContextRequest(cfg = apiSettings.vector.recall, summaries = true): ContextRequest {
+  if (!summaries || !cfg.bm25Candidates) return { people: false };
+  const people = (cfg.localContextEnabled && cfg.localParticipantWeight > 0) || (cfg.rrfCount > 0 && cfg.rrfContextEnabled);
+  const events = cfg.localContextEnabled && cfg.rrfAssociationBoost > 0 ? currentEventHints() : undefined;
+  return { people, events: events?.length ? events : undefined };
+}
+
+function contextProtocol({ people, events }: ContextRequest): string {
+  if (!people && !events) return '';
+  const example = JSON.stringify({ participants: people ? ['当前正文实际在场人物的规范名字'] : undefined,
+    eventIds: events ? [] : undefined });
+  const lines = [`本轮在 PEOPLE 行之后追加一行 CONTEXT: ${example}。`];
+  if (people) lines.push('只从最新正文判断当前场景，participants 只填主名，仅被提及或只出现在历史摘要中的人不算在场，身份不明时留空。');
+  if (events) lines.push('高概率相关才填事件ID，只能引用目录已有ID，拿不准留空。没有相关事件时 eventIds 为空。计划/悬念关联已停用，不输出 planIds。',
+    '事件ID只用于额外召回偏好，不写入 Q，不因目录出现某事件就让所有查询围绕它，仍保持原有多角度检索。');
+  return lines.join('\n');
+}
+
+function contextParticipants(chat: STMessage[], st: ReturnType<typeof deriveMemory>, ctx: STContext) {
+  const names = new Set<string>();
+  for (const name of [ctx.name1, ctx.name2]) if (name) names.add(name);
+  for (const npc of st.npcs) {
+    if (names.size >= 200) break;
+    if (npc.name) names.add(npc.name);
+  }
+  for (const message of chat) {
+    if (names.size >= 200) break;
+    for (const name of getLeaf(message)?.tags?.participants ?? []) {
+      if (name) names.add(name);
+      if (names.size >= 200) break;
+    }
+  }
+  return [...names];
 }
