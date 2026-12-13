@@ -66,6 +66,31 @@ it('真实 BM25 候选 A 升原文，独立榜 B/C 补齐，D 向量补位；原
   expect(recallDebug.fusion[0]).toMatchObject({ vectorRank: 1, localRank: 1 });
 });
 
+it('PageRank 在本地榜内补位，沿用双路 RRF，不额外请求模型；切换后缓存失效', async () => {
+  const chat = context.getContext()!.chat;
+  chat.unshift({ is_user: false, mes: '前情' } as STMessage);
+  vi.mocked(engine.resolveKeepStart).mockReturnValue(2);
+  for (const [i, id] of ['A', 'B'].entries()) {
+    chat[i].is_system = true;
+    chat[i].extra = { bbs_hidden: true, bbs_leaf: { id, text: id + ' 摘要', delta: {}, v: 1, createdAt: 1,
+      tags: { version: 1, hooks: ['密封函'], planIds: [], eventIds: [] } } };
+  }
+  for (const l of leaves.slice(1)) l.document = l.leafId + ' 摘要';
+  await runVectorRecall();
+  expect(recallDebug.bm25.map(h => h.leafId)).toEqual(['A', 'B']);
+  expect(recallDebug.bm25[1].reasons).toEqual([expect.stringContaining('PageRank')]);
+  expect(recallDebug.fusion).toMatchObject([{ leafId: 'A', vectorRank: 1, localRank: 1, score: 2 / 61 }]);
+  expect(finalText()).toContain('B 摘要'); expect(finalText()).not.toContain('B 原文');
+  await runVectorRecall();
+  for (const fn of [bm25.searchBm25, embed.embedTexts, embed.rerankDocuments, rewrite.rewriteQuery])
+    expect(fn).toHaveBeenCalledOnce();
+  settings.apiSettings.vector.recall.pageRankEnabled = false;
+  await runVectorRecall();
+  expect(bm25.searchBm25).toHaveBeenCalledTimes(2);
+  expect(recallDebug.bm25.map(h => h.leafId)).toEqual(['A']);
+  expect(finalText()).not.toContain('B 摘要');
+});
+
 it('RRF 独立摘要可越过重排截断，修改额度使缓存失效，关闭 BM25 不走 RRF', async () => {
   settings.apiSettings.vector.recall.bm25Count = 0;
   vi.mocked(store.vecSearch).mockResolvedValue({ results: [] });

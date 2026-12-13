@@ -176,6 +176,7 @@ function recallParamFingerprint(cfg: typeof apiSettings.vector.recall): string {
   return [
     cfg.rerankCandidates,
     cfg.bm25Candidates,
+    cfg.pageRankEnabled,
     cfg.fusionCandidates,
     cfg.bm25Count,
     cfg.rrfCount,
@@ -403,7 +404,7 @@ async function executeVectorRecall(signal: AbortSignal): Promise<void> {
   const roster = tailChangesPeople ? deriveMemory(chat) : memory;
   const people = [{ name: ctx.name1 ?? '', aliases: roster.protagonist.aliases }, ...roster.npcs]
     .filter(p => p.name).map(p => ({ name: p.name, aliases: p.aliases ? [...p.aliases] : undefined }));
-  const cacheKey = sourceKey && knowledgeStoreReady && (!dailyInstalled() || canonicalView) ? `hybrid-v10|${await digest([
+  const cacheKey = sourceKey && knowledgeStoreReady && (!dailyInstalled() || canonicalView) ? `hybrid-v11|${await digest([
     database, scopes, sourceKey, settingsAtStart, fingerprint, summaryWanted, leafVersion,
     canonicalView ? [canonicalLib!.db.name, canonicalView.branch.story, canonicalView.branch.id,
       canonicalPolicy] : null,
@@ -503,7 +504,7 @@ async function executeVectorRecall(signal: AbortSignal): Promise<void> {
             return { id: l.leafId, text: l.document, tags: { participants, mentioned, concepts, hooks, eventIds } };
           });
         },
-        local: { people, queryPeople, events: safeEvents.map(c => ({ id: c.chain.id, title: c.meta.title })),
+        local: { people, queryPeople, pageRankEnabled: cfg.pageRankEnabled, events: safeEvents.map(c => ({ id: c.chain.id, title: c.meta.title })),
           context: cfg.rrfContextEnabled ? context : undefined, eventWeight: cfg.rrfAssociationBoost },
         queries: [user ? cleanBody(user.mes) : '', ...queries], exclude, topK: cfg.bm25Candidates }, signal, canonicalView ? leafVersion + JSON.stringify([...memberEvents]) : undefined);
     })() : Promise.resolve(undefined),

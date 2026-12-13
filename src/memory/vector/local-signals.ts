@@ -3,6 +3,7 @@ import { nameKey, type RecallContext, type SummaryTags } from '../contextTags';
 export type LocalFields = Pick<SummaryTags, 'participants' | 'mentioned' | 'concepts' | 'hooks' | 'eventIds'>;
 export interface LocalPerson { name: string; aliases?: string[] }
 export interface LocalQuery {
+  pageRankEnabled?: boolean;
   people?: LocalPerson[];
   /** Query 确认的检索对象，独立于名册和当前在场名单。 */
   queryPeople?: string[];
@@ -40,7 +41,7 @@ export function personNames(people: LocalPerson[]) {
     const set = byName.get(name) ?? new Set([name]);
     set.add(term); byName.set(name, set);
   }
-  return { resolve(term: string): string[] {
+  return { ambiguous: (term: string) => (owners.get(term)?.size ?? 0) > 1, resolve(term: string): string[] {
     const names = owners.get(term);
     // 旧人物标签和 CONTEXT 也能直接传入别名。若另有人以该字为主名，仍按主名查。
     if (!names && singleAliases.has(term)) return [];
@@ -88,7 +89,7 @@ export class RecallTagIndex {
     }
   }
 
-  search(queries: string[], options: LocalQuery, size: number, exclude: Set<string>) {
+  search(queries: string[], options: LocalQuery, size: number, exclude: Set<string>, seedIds?: Set<string>) {
     const scores = new Map<string, number>();
     const expanded = new Map<string, string>();
     const names = personNames(options.people ?? []);
@@ -103,14 +104,16 @@ export class RecallTagIndex {
     // even when multiple queries repeat it or both nickname and name appear.
     type Match = { score: number; reason: string };
     const groups = new Map<string, Map<string, Match>>();
-    function record(group: string, docs: Set<string> | undefined, weight: number, reason: string) {
+    function record(group: string, docs: Set<string> | undefined, weight: number, reason: string, explicit = true) {
       if (!docs?.size || weight <= 0) return;
       const importance = Math.min(4, Math.log1p((size + 1) / (docs.size + 1)));
       const contributions = groups.get(group) ?? new Map<string, Match>();
       // Share one match across the posting list. Only finalists get a display string.
       const match = { score: importance * weight, reason };
-      for (const id of docs) if (!exclude.has(id) && match.score > (contributions.get(id)?.score ?? 0))
-        contributions.set(id, match);
+      for (const id of docs) if (!exclude.has(id)) {
+        if (explicit) seedIds?.add(id);
+        if (match.score > (contributions.get(id)?.score ?? 0)) contributions.set(id, match);
+      }
       groups.set(group, contributions);
     }
     // 先处理明确检索的人物，再处理同场偏好。同一人的别名无需重复遍历命中摘要。
@@ -125,7 +128,7 @@ export class RecallTagIndex {
         const postings = this.postings.get(form);
         const label = form === term ? form : term + '→' + form;
         if (explicit && form !== term && !singleChar.test(form)) expanded.set(form, label);
-        record(group, postings?.get('participants'), explicit ? 1.8 : .45, (explicit ? '在场 ' : '同场 ') + label);
+        record(group, postings?.get('participants'), explicit ? 1.8 : .45, (explicit ? '在场 ' : '同场 ') + label, explicit);
         if (explicit) record(group, postings?.get('mentioned'), 1.4, '提及 ' + label);
       }
     };
@@ -146,7 +149,7 @@ export class RecallTagIndex {
     }
     for (const id of options.context?.eventIds ?? [])
       record('event', this.postings.get(id)?.get('eventIds'), (options.eventWeight ?? .15) * 5,
-        '同事件 ' + (options.events?.find(e => e.id === id)?.title ?? id));
+        '同事件 ' + (options.events?.find(e => e.id === id)?.title ?? id), false);
     for (const contributions of groups.values()) for (const [id, match] of contributions)
       scores.set(id, (scores.get(id) ?? 0) + match.score);
     function reasonsFor(id: string) {
@@ -158,6 +161,13 @@ export class RecallTagIndex {
       }
       return reasons;
     }
-    return { scores, expanded, reasonsFor };
+    // 只从结构化标签连边。共用别名不能充当中转，单字主名仍须由名单确认。
+    function graphNames(term: string) {
+      if (names.ambiguous(term)) return [];
+      const forms = names.resolve(term);
+      if (!forms.length || names.ambiguous(forms[0])) return [];
+      return singleChar.test(forms[0]) && !visited.has(forms[0]) ? [] : forms;
+    }
+    return { scores, expanded, reasonsFor, graphNames, postings: this.postings };
   }
 }

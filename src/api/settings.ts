@@ -114,6 +114,8 @@ export interface VectorRecallSettings {
   rerankCandidates: number;
   /** 本地混合候选数，0 关闭；独立于向量候选数。 */
   bm25Candidates: number;
+  /** 在本地混合榜内根据共享标签扩展和调整候选。 */
+  pageRankEnabled: boolean;
   /** 两路去重、RRF 后送入 rerank 的总数。 */
   fusionCandidates: number;
   /** 注入中本地混合摘要的最大数，已升原文的条目不占此额度。 */
@@ -381,6 +383,7 @@ function defaults(): ApiSettings {
         injectionDepth: DEFAULT_RECALL_INJECTION_DEPTH,
         rerankCandidates: 20,
         bm25Candidates: 20,
+        pageRankEnabled: true,
         fusionCandidates: 20,
         bm25Count: 2,
         rrfCount: 0,
@@ -511,6 +514,7 @@ function normalize(raw: unknown): ApiSettings {
   };
   // 召回注入深度:非负整数;老配置缺失、非法或输入框暂时为空时回退 D0。
   merged.vector.recall.injectionDepth = normalizeRecallInjectionDepth(merged.vector.recall.injectionDepth);
+  merged.vector.recall.pageRankEnabled = merged.vector.recall.pageRankEnabled !== false;
   // 兼容旧候选预算，原 BM25 名额用于本地混合检索，显式设置的 0 继续生效。
   if (rv.recall?.fusionCandidates === undefined) merged.vector.recall.fusionCandidates = merged.vector.recall.rerankCandidates;
   merged.vector.recall = normalizeHybridLimits(merged.vector.recall);

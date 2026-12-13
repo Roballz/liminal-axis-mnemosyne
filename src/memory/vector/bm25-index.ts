@@ -1,5 +1,6 @@
 import MiniSearch from 'minisearch';
 
+import { pageRankBonuses } from './local-pagerank';
 import { RecallTagIndex, type LocalFields, type LocalQuery } from './local-signals';
 
 export interface LexicalDocument { id: string; text: string; tags?: LocalFields }
@@ -200,30 +201,50 @@ export class LexicalIndex {
     }
     const excluded = new Set(request.exclude);
     const scores = new Map<string, number>();
+    const seedIds = request.local?.pageRankEnabled !== false && request.topK > 0 ? new Set<string>() : undefined;
     // 原始 User 输入与改写 Q 分开检索，max 合并避免重复 Query 刷分。
     for (const query of new Set(request.queries.filter(q => q.trim()))) {
       for (const hit of this.index.search(query)) if (!excluded.has(String(hit.id)) && hit.score > 0) {
         scores.set(String(hit.id), Math.max(scores.get(String(hit.id)) || 0, hit.score));
+        // 单字分词仍可直接命中，但不作为关联检索的起点。
+        if (seedIds && hit.terms.some(t => /^../u.test(t))) seedIds.add(String(hit.id));
       }
     }
     const aliases = new Map<string, string>();
-    const { scores: tagScores, expanded, reasonsFor } = this.signals.search(request.queries, request.local ?? {}, this.documents.size, excluded);
+    const signals = this.signals.search(request.queries, request.local ?? {}, this.documents.size, excluded, seedIds);
+    const { scores: tagScores, expanded, reasonsFor } = signals;
     // 多字别名可能被分成单字，扩展查询要求分词全部命中，避免仅凭一个字引入候选。
     for (const [term, label] of expanded) for (const hit of this.index.search(term, { combineWith: 'AND' })) {
       const id = String(hit.id);
       if (!excluded.has(id) && hit.score > (scores.get(id) ?? 0)) {
         aliases.set(id, label);
         scores.set(id, hit.score);
+        seedIds?.add(id);
       }
     }
     for (const [id, score] of tagScores) scores.set(id, (scores.get(id) ?? 0) + score);
+    const bonuses = seedIds?.size ? pageRankBonuses(scores, seedIds, this.documents, signals, excluded) : undefined;
+    const ranked = [...scores].map(([id, base]) => ({ id, base, score: base + (bonuses?.get(id)?.score ?? 0) }));
+    // 关联独有命中最多占四分之一（向上取整），与直接命中共用原候选上限。
+    if (bonuses?.size) {
+      const extra = [...bonuses].filter(([id]) => !scores.has(id))
+        .sort(([a, x], [b, y]) => y.score - x.score || a.localeCompare(b)).slice(0, Math.ceil(request.topK / 4));
+      for (const [id, bonus] of extra) ranked.push({ id, base: 0, score: bonus.score });
+    }
     this.ready = true;
     this.scheduleSave();
-    return { persistent: this.persistedRevision === this.revision, hits: [...scores].map(([id, score]) => ({ id, score }))
+    return { persistent: this.persistedRevision === this.revision, hits: ranked
       .sort((a, b) => b.score - a.score || a.id.localeCompare(b.id)).slice(0, request.topK)
-      .map(({ id, score }) => {
+      .map(({ id, score, base }) => {
         const reasons = reasonsFor(id);
-        if (score > (tagScores.get(id) ?? 0)) reasons.unshift(aliases.has(id) ? '别名分词 ' + aliases.get(id) : 'BM25 分词');
+        if (base > (tagScores.get(id) ?? 0)) reasons.unshift(aliases.has(id) ? '别名分词 ' + aliases.get(id) : 'BM25 分词');
+        const bonus = bonuses?.get(id);
+        if (bonus) {
+          const { kind, term } = bonus;
+          const via = kind === 'person' ? '人物 ' + term : kind === 'term' ? '概念或伏笔 ' + term
+            : '事件 ' + (request.local?.events?.find(e => e.id === term)?.title ?? term);
+          reasons.push(`PageRank ${via} +${bonus.score.toFixed(3)}`);
+        }
         return { id, score, reasons };
       }) };
   }

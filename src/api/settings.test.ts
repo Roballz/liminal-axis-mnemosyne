@@ -19,6 +19,17 @@ it('新安装默认关闭成功预览', async () => {
   hydrateSettings();
   expect(apiSettings.summarySuccessPreviewEnabled).toBe(false);
 });
+it('旧召回配置默认启用 PageRank，关闭后重载保持关闭和原候选预算', async () => {
+  mock.ctx.extensionSettings.mnemosyne_daily = { vector: { recall: { bm25Candidates: 12 } } };
+  let settings = await import('./settings'); settings.hydrateSettings();
+  expect(settings.apiSettings.vector.recall.pageRankEnabled).toBe(true);
+  settings.apiSettings.vector.recall.pageRankEnabled = false;
+  await (await import('vue')).nextTick();
+  settings.flushSettingsNow();
+  vi.resetModules();
+  settings = await import('./settings'); settings.hydrateSettings();
+  expect(settings.apiSettings.vector.recall).toMatchObject({ pageRankEnabled: false, bm25Candidates: 12 });
+});
 it('缺失的破限配置跟随内置默认,不自动开启 Query 破限', async () => {
   mock.ctx.extensionSettings.mnemosyne_daily = { prompts: { summary: '保留摘要模板' } };
   const { apiSettings, hydrateSettings } = await import('./settings'); hydrateSettings();

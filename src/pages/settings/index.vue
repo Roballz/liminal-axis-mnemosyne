@@ -1506,6 +1506,11 @@ function exportPublicApiDocument() {
           </label>
           <p class="bbs-field-hint">沿用原 BM25 候选数，设为 0 关闭本地路。只查当前聊天的有效摘要，不额外调用模型。旧摘要仍可通过分词、人物别名和已有事件关联命中。</p>
           <label class="bbs-num-row">
+            <span class="bbs-field-label">PageRank 关联召回</span>
+            <input v-model="apiSettings.vector.recall.pageRankEnabled" type="checkbox" :disabled="!apiSettings.vector.enabled || apiSettings.vector.recall.bm25Candidates <= 0" />
+          </label>
+          <p class="bbs-field-hint">从直接命中的摘要出发，沿人物、事件、概念和伏笔查找两轮，为相关摘要加分。仅靠关联入选的摘要最多占本地候选数的四分之一（向上取整）。可在「本地混合候选」查看加分依据。</p>
+          <label class="bbs-num-row">
             <span class="bbs-field-label">融合后重排候选上限</span>
             <input v-model.number="apiSettings.vector.recall.fusionCandidates" class="bbs-input bbs-num" type="number" min="0" max="200" step="1" :disabled="!apiSettings.vector.enabled || apiSettings.vector.recall.bm25Candidates <= 0" />
           </label>
