@@ -9,8 +9,8 @@ import type { RewriteResult } from './rewrite';
  * 全局单例(非按聊天):只关心「最近一次」,切聊天后下一次召回自然覆盖。
  */
 
-import { reactive } from 'vue';
-import type { HybridHit } from './hybrid';
+import { markRaw, reactive } from 'vue';
+import { candidateKey, type HybridHit } from './hybrid';
 
 /** Embedding 检索命中(后端 max 融合后) */
 export interface RecallDebugEmbedHit {
@@ -39,9 +39,21 @@ export interface RecallDebugRerankHit {
   preview: string;
 }
 
+export interface RecallDebugFusionHit {
+  leafId: string;
+  source: string;
+  preview: string;
+  score: number | null;
+  fusionRank?: number;
+  vectorRank?: number;
+  localRank?: number;
+  neighborOfFloor?: number;
+  summaryRank?: number;
+  summaryReason?: string;
+}
+
 export interface RecallDebug {
   context?: RecallContext;
-  contextRanked?: { leafId: string; source: string; reason: string; raw: number; score: number; preview: string }[];
   /** 记录时刻(Date.now);0 = 尚无记录 */
   at: number;
   /** 状态文案:'召回完成' | '进行中…' | '未召回:…' | '失败:…' */
@@ -50,7 +62,7 @@ export interface RecallDebug {
   knowledgeStatus?: string;
   /** Raw diagnostic, kept separate from short status labels. */
   detail?: string;
-  /** 查询重写的场景意图(兼作 rerank query) */
+  /** 查询重写的场景意图 */
   intent: string;
   /** 查询重写产出的多条检索 query */
   queries: string[];
@@ -59,14 +71,16 @@ export interface RecallDebug {
   embedding: RecallDebugEmbedHit[];
   bm25: { leafId: string; source: string; score: number; reasons: string[]; preview: string }[];
   bm25Status: string;
-  fusion: { leafId: string; source: string; vectorRank?: number; localRank?: number; score: number | null; route: string; preview: string }[];
+  /** 前 rerankCount 条为实际重排输入（含邻楼），其余按融合名次排列。 */
+  rerankCount: number;
+  fusion: RecallDebugFusionHit[];
   rerank: RecallDebugRerankHit[];
   /** 最终注入主对话的文本(空 = 本回合未注入) */
   injectedText: string;
 }
 
 function empty(): RecallDebug {
-  return { focusQueryIndex: undefined, queryPeople: undefined, context: undefined, contextRanked: [], at: 0, status: '', summaryStatus: '', knowledgeStatus: '', detail: '', intent: '', queries: [], embedding: [], bm25: [], bm25Status: '本地混合未启用', fusion: [], rerank: [], injectedText: '' };
+  return { focusQueryIndex: undefined, queryPeople: undefined, context: undefined, rerankCount: 0, at: 0, status: '', summaryStatus: '', knowledgeStatus: '', detail: '', intent: '', queries: [], embedding: [], bm25: [], bm25Status: '本地混合未启用', fusion: [], rerank: [], injectedText: '' };
 }
 
 /** 全局召回调试快照。UI 直接订阅;recall.ts 在各阶段写入。 */
@@ -89,7 +103,8 @@ export function setRecallStatus(status: string): void {
   if (!recallDebug.at) recallDebug.at = Date.now();
 }
 
-export function setRecallRewrite({ intent, queries, queryPeople, focusQueryIndex }: RewriteResult): void {
+export function setRecallRewrite({ intent, queries, queryPeople, focusQueryIndex, context }: RewriteResult): void {
+  recallDebug.context = context;
   recallDebug.focusQueryIndex = focusQueryIndex;
   recallDebug.queryPeople = queryPeople?.slice();
   recallDebug.intent = intent;
@@ -108,27 +123,46 @@ export function setRecallBm25(hits: HybridHit[], status: string, source: (hit: H
   recallDebug.bm25 = hits.map(h => ({ leafId: h.leafId, source: source(h), reasons: h.localReasons ?? [], score: h.bm25Score!, preview: previewOf(h.document) }));
   recallDebug.bm25Status = status;
 }
-export function setRecallFusion(hits: HybridHit[], source: (hit: HybridHit) => string): void {
-  recallDebug.fusion = hits.map(h => ({ leafId: h.leafId, source: source(h), vectorRank: h.vectorRank, localRank: h.localRank, score: h.rrfScore ?? null,
-    route: h.neighborOfFloor !== undefined ? `#${h.msgIndex}（#${h.neighborOfFloor} 邻楼）` : h.similarity !== null ? (h.bm25Score !== undefined ? '向量 + 本地混合' : '向量') : '本地混合', preview: previewOf(h.document) }));
+
+/** 每条摘要只存一张卡。额外送入的邻楼也可能在融合截断线以下，须按来源和叶子合并。 */
+export function setRecallFusion(
+  fused: HybridHit[], candidates: HybridHit[], summaries: ContextHit[], source: (hit: HybridHit) => string,
+): void {
+  const card = (h: HybridHit): RecallDebugFusionHit => ({
+    leafId: h.leafId, source: source(h), preview: previewOf(h.document),
+    vectorRank: h.vectorRank, localRank: h.localRank, score: h.rrfScore ?? null,
+  });
+  const remaining = new Map<string, RecallDebugFusionHit>();
+  fused.forEach((hit, i) => {
+    const row = card(hit);
+    row.fusionRank = i + 1;
+    remaining.set(candidateKey(hit), row);
+  });
+  summaries.forEach((hit, i) => {
+    const row = remaining.get(candidateKey(hit));
+    if (row) {
+      row.summaryRank = i + 1;
+      row.summaryReason = hit.contextReason;
+    }
+  });
+  const rows = candidates.map(hit => {
+    const key = candidateKey(hit);
+    const row = remaining.get(key) ?? card(hit);
+    remaining.delete(key);
+    row.neighborOfFloor = hit.neighborOfFloor;
+    return row;
+  });
+  recallDebug.rerankCount = rows.length;
+  rows.push(...remaining.values());
+  // 只整体替换列表，不让 Vue 在缓存序列化或展开时逐条代理卡片。
+  recallDebug.fusion = markRaw(rows);
 }
 
 export function setRecallInjected(text: string): void {
   recallDebug.injectedText = text;
 }
 
-/** 快照当前调试结果(深拷贝),供召回缓存留存,命中时再 restore 回面板。 */
-export function snapshotRecallDebug(): RecallDebug {
-  return JSON.parse(JSON.stringify(recallDebug));
-}
-
-/** 把缓存的调试快照还原到面板(命中缓存时用,免得 reset 后面板空白)。 */
+/** 把缓存的调试快照还原到面板。 */
 export function restoreRecallDebug(snap: RecallDebug): void {
-  Object.assign(recallDebug, empty(), snap);
-}
-
-export function setRecallContext(context: RecallContext | undefined, hits: ContextHit[], source: (hit: HybridHit) => string) {
-  recallDebug.context = context;
-  recallDebug.contextRanked = hits.map(h => ({ leafId: h.leafId, source: source(h), reason: h.contextReason,
-    raw: h.rrfScore ?? 0, score: h.contextScore, preview: previewOf(h.document) }));
+  Object.assign(recallDebug, empty(), snap, { fusion: markRaw(snap.fusion ?? []) });
 }

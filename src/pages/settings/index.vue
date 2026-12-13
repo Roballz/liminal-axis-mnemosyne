@@ -32,7 +32,7 @@ import { ui, THEMES, ORB_SHAPES, type NavPosition } from '@/state/ui';
 import { uploadOrbImage } from '@/st/upload';
 import { toast } from '@/st/toast';
 import { versionedAssetUrl } from '@/version';
-import { computed, nextTick, onMounted, ref } from 'vue';
+import { computed, nextTick, onMounted, ref, watch } from 'vue';
 
 const navOptions: { value: NavPosition; label: string }[] = [
   { value: 'auto', label: '自动' },
@@ -726,6 +726,17 @@ function insertMacro(token: string) {
 }
 
 /* —— 上次召回详情(调试面板):纯只读展示 recallDebug,reactive 自动刷新 —— */
+// 完整融合榜最多有两路各 200 条。滚到末尾附近再追加卡片，不重复检索或读取原文。
+const fusionBatch = 12;
+const fusionLimit = ref(fusionBatch);
+const visibleFusion = computed(() => recallDebug.fusion.slice(0, fusionLimit.value));
+watch(() => recallDebug.fusion, () => { fusionLimit.value = fusionBatch; });
+function showMoreFusion(event: Event) {
+  if (fusionLimit.value >= recallDebug.fusion.length) return;
+  const list = event.currentTarget as HTMLElement;
+  if (list.scrollHeight - list.scrollTop <= list.clientHeight * 3) fusionLimit.value += fusionBatch;
+}
+
 function fmtRecallTime(at: number): string {
   if (!at) return '';
   const d = new Date(at);
@@ -1581,20 +1592,32 @@ function exportPublicApiDocument() {
                 <p class="bbs-dbg-prev">{{ h.preview }}</p>
               </li></ul>
             </Collapsible>
-            <Collapsible :title="`4 · 融合后送入重排 · ${recallDebug.fusion.length} 条`" :open="false">
-              <ul class="bbs-dbg-cards"><li v-for="(h, i) in recallDebug.fusion" :key="i" class="bbs-dbg-card">
-                <div v-if="h.score !== null" class="bbs-dbg-card-top">
-                  <span>第 {{ i + 1 }} 名</span><span class="bbs-dbg-from">{{ h.source }}</span>
-                  <span class="bbs-dbg-num">RRF {{ h.score.toFixed(5) }}</span>
-                </div>
-                <div v-if="h.score !== null" class="bbs-dbg-reasons">
-                  <span v-if="h.vectorRank">向量第 {{ h.vectorRank }} 名</span>
-                  <span v-if="h.vectorRank && h.localRank"> · </span>
-                  <span v-if="h.localRank">本地第 {{ h.localRank }} 名</span>
-                </div>
-                <div v-else>{{ h.route === '向量' ? h.source + ' · 仅向量排序' : h.route }}</div>
-                <p class="bbs-dbg-prev">{{ h.preview }}</p>
-              </li></ul>
+            <Collapsible :title="`4 · 融合候选 · 送入重排 ${recallDebug.rerankCount}/${recallDebug.fusion.length}`" :open="false">
+              <p v-if="recallDebug.rerankCount < recallDebug.fusion.length" class="bbs-field-hint">
+                灰色卡片未送重排，仍可补入摘要。最终入选情况见第 5 项。
+              </p>
+              <ul v-if="recallDebug.fusion.length" :key="recallDebug.at" class="bbs-dbg-cards bbs-dbg-fusion" @scroll.passive="showMoreFusion">
+                <li v-for="(h, i) in visibleFusion" :key="i" v-memo="[h, recallDebug.rerankCount]" class="bbs-dbg-card"
+                  :aria-posinset="i + 1" :aria-setsize="recallDebug.fusion.length" :class="{ 'is-unsent': i >= recallDebug.rerankCount }">
+                  <div class="bbs-dbg-card-top">
+                    <span class="bbs-dbg-from">{{ h.source }}</span>
+                    <span v-if="h.fusionRank">融合第 {{ h.fusionRank }} 名</span>
+                    <span v-else-if="h.neighborOfFloor === undefined">仅向量排序</span>
+                    <span v-if="h.score !== null" class="bbs-dbg-num">RRF {{ h.score.toFixed(5) }}</span>
+                  </div>
+                  <div class="bbs-dbg-reasons">
+                    <span>{{ i < recallDebug.rerankCount ? '送入重排' : '未送重排' }}</span>
+                    <span v-if="h.neighborOfFloor !== undefined"> · #{{ h.neighborOfFloor }} 的邻楼</span>
+                    <span v-if="h.vectorRank"> · 向量第 {{ h.vectorRank }} 名</span>
+                    <span v-if="h.localRank"> · 本地第 {{ h.localRank }} 名</span>
+                  </div>
+                  <div v-if="h.summaryRank" class="bbs-dbg-reasons">
+                    RRF 补位第 {{ h.summaryRank }} 名 · {{ h.summaryReason === '未启用' ? '按融合名次' : h.summaryReason }}
+                  </div>
+                  <p class="bbs-dbg-prev">{{ h.preview }}</p>
+                </li>
+              </ul>
+              <p v-else class="bbs-dbg-empty">无</p>
             </Collapsible>
             <Collapsible :title="`5 · 重排与补位分档 · ${recallDebug.rerank.length} 条`" :open="false">
               <ul v-if="recallDebug.rerank.length" class="bbs-dbg-cards">
@@ -1612,9 +1635,6 @@ function exportPublicApiDocument() {
               <p v-else class="bbs-dbg-empty">无(rerank 未执行或无候选)</p>
             </Collapsible>
 
-            <Collapsible v-if="recallDebug.contextRanked?.length" title="RRF 摘要补位顺序" :open="false">
-              <ul class="bbs-dbg-cards"><li v-for="(h, i) in recallDebug.contextRanked" :key="i" class="bbs-dbg-card"><div>第 {{ i + 1 }} 名 · {{ h.source }} · {{ h.reason }} · {{ h.score.toFixed(5) }}</div><p class="bbs-dbg-prev">{{ h.preview }}</p></li></ul>
-            </Collapsible>
             <Collapsible title="6 · 最终注入" :open="false">
               <pre v-if="recallDebug.injectedText" class="bbs-dbg-pre">{{ recallDebug.injectedText }}</pre>
               <p v-else class="bbs-dbg-empty">本回合未注入。</p>
@@ -3008,6 +3028,21 @@ function exportPublicApiDocument() {
   color: var(--bbs-accent);
   overflow-wrap: anywhere;
   margin-bottom: 4px;
+}
+.bbs-dbg-fusion .bbs-dbg-card:not(.is-unsent) .bbs-dbg-prev {
+  color: var(--bbs-ink-soft);
+}
+.bbs-dbg-card.is-unsent {
+  background: var(--bbs-surface);
+  border-style: dashed;
+}
+.bbs-dbg-card.is-unsent,
+.bbs-dbg-card.is-unsent .bbs-dbg-reasons,
+.bbs-dbg-card.is-unsent .bbs-dbg-num,
+.bbs-dbg-card.is-unsent .bbs-dbg-from,
+.bbs-dbg-card.is-unsent .bbs-dbg-prev {
+  color: var(--bbs-ink-muted);
+  color: color-mix(in srgb, var(--bbs-ink-muted) 65%, var(--bbs-ink-soft));
 }
 .bbs-dbg-card-top {
   display: flex;

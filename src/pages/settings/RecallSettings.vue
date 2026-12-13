@@ -61,6 +61,7 @@ const rerank = computed(() => !local.value || cfg.value.fusionCandidates > 0);
         RRF 按两路名次合并去重。调大可比较更多候选，调小更省时，填 0 跳过重排。重点问题可额外带入邻楼。
       </RecallNumber>
       <template v-if="rerank">
+        <p>重排模型会看到当前场景。Query 模型标出重点问题时，也会一并发送该问题。</p>
         <RecallNumber field="fullTextCount" label="最大原文数" :max="200">
           调大可保留更多原文细节，调小能节省上下文。填 0 只发摘要，仍会重排。
         </RecallNumber>
@@ -72,8 +73,9 @@ const rerank = computed(() => !local.value || cfg.value.fusionCandidates > 0);
 
     <section>
       <h4><span>04</span>分配注入名额</h4>
-      <p v-if="local">先放原文，再依次用本地混合、RRF、向量摘要补足。已选条目自动跳过。</p>
-      <p v-else>先放原文，再从其余向量候选中补摘要。</p>
+      <p v-if="local">先选原文，再依次从本地混合、RRF、向量候选中补选摘要，跳过已选条目。</p>
+      <p v-else>先选原文，再从其余向量候选中补选摘要。</p>
+      <p>注入时原文在前、摘要在后，两组各自按楼层从早到晚排列。</p>
       <RecallNumber field="finalRecallCount" label="注入总数" :max="200">
         调大可带入更多前情，调小更省上下文，填 0 不选取原文和摘要。附带的邻楼和知识库另计。
       </RecallNumber>

@@ -12,7 +12,7 @@ import { textList, type EventHint, type RecallContext } from '../contextTags';
  *  - 快照只含**滚出窗口的主角档案/items/plans**(时间/地点/在场已在全文里,不重复)。
  *
  * 产出多条 query,各自 embed → vec/search 按最高余弦融合；可选 BM25 在召回层做 RRF。
- * INTENT 兼作 rerank 的 query。任何失败都抛错，召回侧清空本轮注入，不降级改写。
+ * 重排使用 INTENT 和可选的重点 Q。任何失败都抛错，召回侧清空本轮注入，不降级改写。
  */
 
 import type { STContext, STMessage } from '@/st/context';
@@ -38,7 +38,7 @@ export interface RewriteResult {
   /** 检索对象的主名。未返回或格式错误时保留 undefined，明确无人时为 []。 */
   queryPeople?: string[];
   focusQueryIndex?: number;
-  /** 场景意图描述(兼作 rerank 的 query) */
+  /** 场景意图描述，供重排理解当前情境 */
   intent: string;
   /** 多条检索 query(已去重限长) */
   queries: string[];

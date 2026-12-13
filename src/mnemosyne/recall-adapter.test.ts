@@ -154,18 +154,21 @@ test.each(['active', 'missing', 'omit', 'repeated user', 'stale swipe', 'unmarke
         results: [{ ...before, scope: 'chat:synthetic', similarity: .9, queryIndex: 0 }],
         focusLeafIds: opts?.focus ? [mode === 'stale swipe' ? 'old-revision' : anchor.leafId, before.leafId] : undefined,
     }));
-    vi.mocked(embed.rerankDocuments).mockImplementation(async (query, docs) => {
-        expect(query).toBe('现在的场景');
+    vi.mocked(embed.rerankDocuments).mockImplementation(async (_query, docs) => {
         return docs.map((doc, index) => ({ index, score: doc.includes(answer.mesFull) ? 1 : .5 })).sort((a,b) => b.score-a.score);
     });
     await runVectorRecall();
     expect(recallDebug.focusQueryIndex).toBe(focus);
+    expect(vi.mocked(embed.rerankDocuments).mock.calls[0][0]).toBe(focus === undefined
+        ? '现在的场景' : '重点问题：当时的回答\n当前场景：现在的场景');
     const docs = vi.mocked(embed.rerankDocuments).mock.calls[0][1];
     expect(docs.filter(doc => doc.includes(before.mesFull))).toHaveLength(1);
     expect(docs).not.toContain(after.mesFull);
     if (mode === 'active') {
         expect(text()).toContain(answer.mesFull);
-        expect(recallDebug.fusion.some(h => h.route === `#${answer.msgIndex}（#${anchor.msgIndex} 邻楼）`)).toBe(true);
+        expect(recallDebug.fusion.find(h => h.leafId === answer.leafId)).toMatchObject({
+            source: `#${answer.msgIndex}`, neighborOfFloor: anchor.msgIndex, score: null,
+        });
     } else expect(docs).not.toContain(answer.mesFull);
     if (mode === 'unmarked') expect(docs).toHaveLength(1);
 });
@@ -189,8 +192,7 @@ test.each(['shared', 'both sides', 'two anchors', 'already selected', 'only brie
             [mode === 'only brief' ? b : c].map(leaf => ({ id: leaf.leafId, score: 8 })), persistent: true });
         const winners = mode === 'both sides' ? [b, d] : mode === 'two anchors' ? [d, a] : mode === 'only brief' ? [a] :
             mode === 'already selected' ? [b] : [b, a];
-        vi.mocked(embed.rerankDocuments).mockImplementation(async (query, docs) => {
-            expect(query).toBe('合成场景');
+        vi.mocked(embed.rerankDocuments).mockImplementation(async (_query, docs) => {
             if (mode === 'changed') host = 'other swipe';
             return docs.flatMap((doc, index) => {
                 if (mode === 'partial rerank' && doc === c.mesFull) return [];
@@ -199,6 +201,7 @@ test.each(['shared', 'both sides', 'two anchors', 'already selected', 'only brie
             }).sort((x, y) => y.score - x.score);
         });
         await runVectorRecall();
+        expect(vi.mocked(embed.rerankDocuments).mock.calls[0][0]).toBe('重点问题：当时的回答\n当前场景：合成场景');
         if (mode === 'changed') { expect(text()).toBe(''); return; }
         const extras = recallDebug.rerank.filter(h => h.tier === 'neighbor');
         switch (mode) {
@@ -212,19 +215,28 @@ test.each(['shared', 'both sides', 'two anchors', 'already selected', 'only brie
                 break;
             case 'both sides':
                 expect(extras.map(h => h.leafId).sort()).toEqual([a.leafId, c.leafId].sort());
-                expect(text().indexOf(a.document)).toBeLessThan(text().indexOf(b.mesFull));
-                expect(text().indexOf(b.mesFull)).toBeLessThan(text().indexOf(c.document));
+                expect(text().match(/\[#\d+\]/g)).toEqual(['[#3]', '[#7]', '[#1]', '[#5]']);
+                expect(text()).toContain(`（#3 的相邻摘要）[#1] ${a.document}`);
+                expect(text()).toContain(`（#3 的相邻摘要）[#5] ${c.document}`);
                 expect(text().split(c.document)).toHaveLength(2);
                 break;
             case 'two anchors':
                 expect(extras.map(h => h.leafId)).toEqual([c.leafId]);
-                expect(text().indexOf(c.document)).toBeLessThan(text().indexOf(d.mesFull));
+                expect(text().match(/\[#\d+\]/g)).toEqual(['[#1]', '[#7]', '[#5]']);
+                expect(text()).toContain(`（#7 的相邻摘要）[#5] ${c.document}`);
                 expect(text()).not.toContain(b.document);
                 break;
             case 'already selected':
                 expect(extras.map(h => h.leafId)).toEqual([a.leafId]);
                 expect(text().split(c.document)).toHaveLength(2);
                 expect(recallDebug.rerank.find(h => h.leafId === c.leafId)?.tier).toBe('brief');
+                break;
+            case 'empty body':
+                expect(text()).toContain(b.document);
+                expect(recallDebug.rerank.find(h => h.leafId === b.leafId)?.tier).toBe('brief');
+                expect(text().indexOf(a.mesFull)).toBeLessThan(text().indexOf(b.document));
+                expect(extras).toHaveLength(0);
+                expect(text()).not.toContain(c.document);
                 break;
             default:
                 expect(extras).toHaveLength(0);
@@ -233,3 +245,16 @@ test.each(['shared', 'both sides', 'two anchors', 'already selected', 'only brie
         expect(embed.rerankDocuments).toHaveBeenCalledTimes(1);
         expect(vector.vecSearch).toHaveBeenCalledTimes(1);
     });
+
+test('邻楼越过截断线进入重排时，仅展示一次并保留原融合名次、补位信息', async () => {
+    settings.apiSettings.vector.recall.fusionCandidates = 1;
+    vi.mocked(rewrite.rewriteQuery).mockResolvedValue({ queries: ['交接'], focusQueryIndex: 0, intent: '场景' });
+    vi.mocked(vector.vecSearch).mockResolvedValue({ results: leaves.map(l => ({
+        ...l, scope: 'chat:synthetic', similarity: .85, queryIndex: 0,
+    })), focusLeafIds: [leaves[2].leafId] });
+    await runVectorRecall();
+    expect(recallDebug.rerankCount).toBe(3);
+    expect(recallDebug.fusion.map(h => h.fusionRank)).toEqual([1, 2, 4, 3]);
+    expect(recallDebug.fusion[2]).toMatchObject({ source: '#7', neighborOfFloor: 5, score: 2 / 64, summaryRank: 4 });
+    expect(vi.mocked(embed.rerankDocuments).mock.calls[0][1]).toEqual([0, 1, 3].map(i => leaves[i].mesFull));
+});

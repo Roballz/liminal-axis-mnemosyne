@@ -79,7 +79,10 @@ it('PageRank 在本地榜内补位，沿用双路 RRF，不额外请求模型；
   await runVectorRecall();
   expect(recallDebug.bm25.map(h => h.leafId)).toEqual(['A', 'B']);
   expect(recallDebug.bm25[1].reasons).toEqual([expect.stringContaining('PageRank')]);
-  expect(recallDebug.fusion).toMatchObject([{ leafId: 'A', vectorRank: 1, localRank: 1, score: 2 / 61 }]);
+  expect(recallDebug.rerankCount).toBe(1);
+  expect(recallDebug.fusion.slice(0, recallDebug.rerankCount)).toMatchObject([{ leafId: 'A', vectorRank: 1, localRank: 1, score: 2 / 61 }]);
+  expect(recallDebug.fusion.slice(1).map(h => h.leafId)).toEqual(['D', 'B']);
+  expect(recallDebug.fusion.every(h => !h.summaryRank)).toBe(true);
   expect(finalText()).toContain('B 摘要'); expect(finalText()).not.toContain('B 原文');
   await runVectorRecall();
   for (const fn of [bm25.searchBm25, embed.embedTexts, embed.rerankDocuments, rewrite.rewriteQuery])
@@ -149,7 +152,7 @@ it('当前人物进入本地榜，双路共同命中仍先送重排，同一条�
   await runVectorRecall();
   expect(embed.rerankDocuments).toHaveBeenCalledWith('回忆徽章', ['A 原文'], 1, expect.any(AbortSignal));
   expect(recallDebug.bm25[0].leafId).toBe('C');
-  expect(recallDebug.contextRanked?.[0]).toMatchObject({ leafId: 'C', reason: '在场人物' });
+  expect(recallDebug.fusion.find(h => h.summaryRank === 1)).toMatchObject({ leafId: 'C', summaryReason: '在场人物' });
   expect(finalText()).toContain('A 原文');
   expect(finalText().match(/C 摘要/g)).toHaveLength(1);
   expect(finalText()).toContain('D 摘要');
@@ -302,6 +305,8 @@ it('独立切换本地场景加分和 RRF 补位，只有前者改变候选排�
   expect(recallDebug.bm25[0].leafId).toBe('A');
   expect(recallDebug.fusion[0].leafId).toBe('A');
   expect(finalText()).toContain('C 摘要');
+  expect(recallDebug.rerankCount).toBe(1);
+  expect(recallDebug.fusion[2]).toMatchObject({ leafId: 'C', fusionRank: 3, summaryRank: 1, summaryReason: '在场人物' });
   cfg.rrfContextEnabled = false;
   await runVectorRecall();
   expect(recallDebug.fusion[0].leafId).toBe('A');
@@ -310,7 +315,7 @@ it('独立切换本地场景加分和 RRF 补位，只有前者改变候选排�
   cfg.rrfAssociationBoost = 0;
   await runVectorRecall();
   expect(recallDebug.fusion[0].leafId).toBe('C');
-  expect(recallDebug.contextRanked?.[0].reason).toBe('未启用');
+  expect(recallDebug.fusion[0]).toMatchObject({ summaryRank: 1, summaryReason: '未启用' });
   expect(recallDebug.bm25[0].reasons).toContain('同场 甲');
   expect(recallDebug.bm25[0].reasons).not.toContain('同事件 E');
   cfg.localParticipantWeight = 0;
@@ -321,4 +326,73 @@ it('独立切换本地场景加分和 RRF 补位，只有前者改变候选排�
   expect(recallDebug.bm25[0].reasons).toContain('同事件 E');
   expect(recallDebug.bm25[0].reasons).not.toContain('同场 甲');
   expect(vi.mocked(embed.rerankDocuments).mock.calls.map(c => c[1][0])).toEqual(['A 原文', 'A 原文', 'C 原文', 'A 原文', 'C 原文']);
+});
+
+it.each([
+  ['INTENT: 现场\nQ*: 旧事\nQ: 旁支', '重点问题：旧事\n当前场景：现场'],
+  ['INTENT: 现场\nQ: 旧事\nQ: 旁支', '现场'],
+  ['INTENT: 现场\nQ*: 旧事\nQ*: 旁支', '现场'],
+  ['Q: 旁支\nQ*: 旧事', '旧事'],
+  ['Q: 旁支\nQ: 旧事', '旁支'],
+])('重排只附带明确的重点问题，不依赖是否补邻楼，缓存不重复请求 %s', async (raw, expected) => {
+  const parsed = rewrite.parseResponse(raw);
+  vi.mocked(rewrite.rewriteQuery).mockResolvedValue(parsed);
+  settings.apiSettings.vector.recall.fullTextCount = 0;
+  await runVectorRecall();
+  const rows = JSON.stringify(recallDebug.fusion);
+  await runVectorRecall();
+  expect(vi.mocked(embed.rerankDocuments).mock.calls.map(c => c[0])).toEqual([expected]);
+  expect(vi.mocked(embed.embedTexts).mock.calls[0][0]).toEqual(parsed.queries);
+  expect(recallDebug.status).toBe('复用缓存');
+  expect(recallDebug.rerankCount).toBe(1);
+  expect(JSON.stringify(recallDebug.fusion)).toBe(rows);
+});
+
+it('先按名额和得分选取，注入时原文与摘要分别按楼号数值升序排列', async () => {
+  Object.assign(settings.apiSettings.vector.recall, { fusionCandidates: 4, fullTextCount: 2, bm25Count: 2 });
+  const ordered = [12, 3, 10, 0];
+  leaves.forEach((l, i) => { l.msgIndex = ordered[i]; });
+  vi.mocked(store.vecSearch).mockResolvedValue({ results: [] });
+  vi.mocked(embed.rerankDocuments).mockResolvedValue([{ index: 0, score: .99 }, { index: 1, score: .98 }]);
+  await runVectorRecall();
+  expect(recallDebug.rerank.map(h => h.leafId)).toEqual(['A', 'B', 'C', 'D']);
+  expect(finalText().match(/\[#\d+\] [A-D] (?:原文|摘要)/g)).toEqual(['[#3] B 原文', '[#12] A 原文', '[#0] D 摘要', '[#10] C 摘要']);
+  expect(recallDebug.injectedText).toBe(finalText());
+});
+
+it('重排上限为零仍显示完整融合榜和补位名次，全部未送重排', async () => {
+  Object.assign(settings.apiSettings.vector.recall, { fusionCandidates: 0, rrfCount: 1 });
+  await runVectorRecall();
+  expect(embed.rerankDocuments).not.toHaveBeenCalled();
+  expect(recallDebug.rerankCount).toBe(0);
+  expect(recallDebug.fusion.map(h => h.summaryRank)).toEqual([1, 2, 3, 4]);
+  expect(finalText()).toContain('A 摘要');
+});
+
+it('分批重排的请求体都带同一个重点 Q 和场景，不给候选文档拼接查询', async () => {
+  settings.apiSettings.vector.recall.bm25Candidates = 0;
+  vi.mocked(rewrite.rewriteQuery).mockResolvedValue(rewrite.parseResponse('INTENT: 交接\nQ: 旁支\nQ*: 当时的回答'));
+  const docs = ['甲', '乙'].map(s => s.repeat(8000));
+  vi.mocked(store.vecSearch).mockResolvedValue({ results: docs.map((mesFull, i) => ({
+    ...leaves[i], mesFull, scope: 'chat:A', similarity: .88, queryIndex: 0,
+  })) });
+  vi.mocked(embed.rerankDocuments).mockRestore();
+  vi.spyOn(settings, 'resolveVectorModel').mockReturnValue({ url: 'https://synthetic.invalid', key: '', model: 'test', timeoutSec: 10, retries: 0 });
+  const requests: { query: string; documents: string[] }[] = [];
+  vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
+    requests.push(JSON.parse(init.body as string));
+    return Response.json({ results: [{ index: 0, relevance_score: .95 }] });
+  });
+  await runVectorRecall();
+  expect(requests).toEqual(docs.map(doc => ({ model: 'test', query: '重点问题：当时的回答\n当前场景：交接', documents: [doc], top_n: 1 })));
+});
+
+it('没有可用楼号的旧档保留相对顺序，放在同组有楼号的条目之后', async () => {
+  Object.assign(settings.apiSettings.vector.recall, { bm25Candidates: 0, fullTextCount: 4 });
+  vi.mocked(store.vecSearch).mockResolvedValue({ results: [null, 10, 3, -1].map((msgIndex, i) => ({
+    ...leaves[i], msgIndex, scope: msgIndex === null || msgIndex < 0 ? 'bundle:old' : 'chat:A', similarity: .95, queryIndex: 0,
+  })) });
+  vi.mocked(embed.rerankDocuments).mockResolvedValue(leaves.map((_, index) => ({ index, score: .99 - index * .01 })));
+  await runVectorRecall();
+  expect(finalText().match(/[A-D] 原文/g)).toEqual(['C 原文', 'B 原文', 'A 原文', 'D 原文']);
 });

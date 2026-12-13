@@ -15,8 +15,8 @@ import { settings as dailySettings } from '@/mnemosyne/jobs';
  * 管线(全程阻塞,对齐既定方案,不做预取/异步):
  *  1. 必经 Query 重写得到 INTENT + 多条 Q，各 Q embed；失败结束本轮召回。
  *  2. 向量多 Q max 融合 + 当前聊天本地 BM25，分别保留候选榜。
- *  3. 开启 BM25 时，两路去重 + RRF 截取候选，INTENT 对候选原文 rerank。
- *  4. 先选原文，再按独立 BM25 榜跳过已选条目并补位，最后补达标向量摘要。
+ *  3. 开启 BM25 时，两路去重 + RRF 截取候选，用重点 Q（可选）和 INTENT 对候选原文 rerank。
+ *  4. 先选原文，再依次从本地、RRF 和向量榜补摘要，组内按楼层升序注入。
  *  5. 所有条目共享身份去重与注入总额；BM25/向量都排除当前全文窗口。
  *
  * 失败/未配置全程静默降级(清空注入槽),向量是增强项,绝不阻断生成。
@@ -48,12 +48,10 @@ import {
   setRecallEmbedding,
   setRecallBm25,
   setRecallFusion,
-  setRecallContext,
   setRecallInjected,
   setRecallRerank,
   setRecallRewrite,
   setRecallStatus,
-  snapshotRecallDebug,
   type RecallDebug,
   type RecallDebugRerankHit,
 } from './debug';
@@ -406,7 +404,7 @@ async function executeVectorRecall(signal: AbortSignal): Promise<void> {
   const people = [{ name: ctx.name1 ?? '', aliases: roster.protagonist.aliases }, ...roster.npcs]
     .filter(p => p.name).map(p => ({ name: p.name, aliases: p.aliases ? [...p.aliases] : undefined }));
   const contextRequest = queryContextRequest(cfg, summaryWanted);
-  const cacheKey = sourceKey && knowledgeStoreReady && (!dailyInstalled() || canonicalView) ? `hybrid-v12|${await digest([
+  const cacheKey = sourceKey && knowledgeStoreReady && (!dailyInstalled() || canonicalView) ? `hybrid-v13|${await digest([
     database, scopes, sourceKey, settingsAtStart, fingerprint, summaryWanted, leafVersion,
     canonicalView ? [canonicalLib!.db.name, canonicalView.branch.story, canonicalView.branch.id,
       canonicalPolicy] : null,
@@ -585,7 +583,7 @@ async function executeVectorRecall(signal: AbortSignal): Promise<void> {
       })),
     );
 
-    // 3) rerank(用 INTENT/重写 query;渠道未配 → 降级:用 embedding 序,score 复用 similarity)
+    // 3) 融合与重排。补位顺序只在分档时使用，不改变重排输入。
     if (!stillCurrent()) return;
     const hybridEnabled = cfg.bm25Candidates > 0;
     results = results.map(tagHit);
@@ -605,18 +603,17 @@ async function executeVectorRecall(signal: AbortSignal): Promise<void> {
         candidates = candidates.concat(extra);
       }
     }
-    setRecallFusion(candidates, source);
+    const contextRanked = cfg.rrfCount > 0 && fused.length
+      ? prioritizeRrf(fused, bm25Results, context, cfg,
+        cfg.rrfContextEnabled && context?.participants.length ? personNames(people).resolve : undefined)
+      : [];
+    setRecallFusion(fused, candidates, contextRanked, source);
     if (candidates.length) setRecallStatus('进行中…重排');
     ranked = candidates.length ? await rerankCandidates(rerankQuery, candidates, signal,
       reason => { failSummary('rerank 失败', reason); }) : [];
     if (!stillCurrent()) return;
 
     // 4) 分档 + 上限(now = 故事内最新时间,作相对时间参照点,对齐历史摘要注入)
-    const contextRanked = cfg.rrfCount > 0 && fused.length
-      ? prioritizeRrf(fused, bm25Results, context, cfg,
-        cfg.rrfContextEnabled && context?.participants.length ? personNames(people).resolve : undefined)
-      : [];
-    setRecallContext(context, contextRanked, source);
     selected = selectRecall(ranked, bm25Results, hybridEnabled ? results : ranked, cfg, contextRanked);
     ({ text: summaryText, tiers } = buildRecallText(selected, selfScope, now, neighbors));
     if (canonicalView) {
@@ -672,9 +669,9 @@ async function executeVectorRecall(signal: AbortSignal): Promise<void> {
   setRecallInjected(text);
   const failed = degraded.length > 0 || knowledgeFailed;
   setRecallStatus(text ? (failed ? '降级召回' : '召回完成') : failed ? '召回失败' : '未命中');
-  // 实算成功才落缓存(失败/降级路径不缓存,下次重试)。存调试快照供命中时还原面板。
+  // 仅缓存成功结果。saveRecallCache 同步序列化快照，无需先对整个面板做一次 JSON 往返。
   if (cacheKey && !degraded.length && knowledgeStoreReady && !knowledgeFailed && !bm25Failed && !ranked.some(h => h.rerankFallback) &&
-    (!summaryWanted || summaryReady)) saveRecallCache({ key: cacheKey, text, debug: snapshotRecallDebug() });
+    (!summaryWanted || summaryReady)) saveRecallCache({ key: cacheKey, text, debug: recallDebug });
 }
 
 type InjectedTier = Exclude<RecallDebugRerankHit['tier'], 'drop'>;
@@ -721,7 +718,7 @@ function recordRerankDebug(
   selfScope: string | null,
   selected: ReturnType<typeof selectRecall>,
 ): void {
-  const labels = { full: '原文', bm25: '本地混合', rrf: 'RRF', vector: '向量' };
+  const labels = { full: '原文不可用', bm25: '本地混合', rrf: 'RRF', vector: '向量' };
   const selection = new Map(selected.map(({ hit, route }) => [candidateKey(hit), labels[route]]));
   const seen = new Set<string>();
   const hits: RecallDebugRerankHit[] = [];
@@ -745,7 +742,7 @@ function recordRerankDebug(
 
 /**
  * 解析检索用的多条 query 向量 + rerank 用的 query 文本。
- * 查询重写**强制启用、无降级**:rewrite 得 INTENT + 多条 Q,各自 embed;rerank query 用 INTENT(无则首条 Q)。
+ * 每条 Q 独立向量化。重排时只把明确标记的重点 Q 与场景合用，与是否补邻楼无关。
  * 重写失败 / 无 query → 直接抛错,由 runVectorRecall 结束本次召回(不再降级为单 query)。
  */
 async function resolveQueryVectors(
@@ -757,13 +754,17 @@ async function resolveQueryVectors(
   const rewrite = await rewriteQuery(signal, chat, contextRequest);
   signal?.throwIfAborted();
   setRecallRewrite(rewrite);
-  const { intent, queries } = rewrite;
+  const { intent, queries, focusQueryIndex } = rewrite;
   if (!queries.length) throw new Error('查询重写未产出任何 query');
   // 检索向量:多条 Q(INTENT 偏长偏全文,留给 rerank,不进检索向量以免稀释)
   setRecallStatus('进行中…embedding');
   const vecs = await embedTexts(queries, signal);
   const queryVectors = vecs.map(v => encodeFloat32Base64(v));
-  return { ...rewrite, queryVectors, rerankQuery: intent || queries[0] };
+  const focusQuery = focusQueryIndex === undefined ? undefined : queries[focusQueryIndex];
+  const rerankQuery = focusQuery && intent && focusQuery !== intent
+    ? `重点问题：${focusQuery}\n当前场景：${intent}`
+    : intent || focusQuery || queries[0];
+  return { ...rewrite, queryVectors, rerankQuery };
 }
 
 /** 对候选做 rerank;失败/未配置则用 embedding 相似度序降级。 */
@@ -800,7 +801,7 @@ async function rerankCandidates(query: string, hits: HybridHit[], signal?: Abort
 }
 
 /**
- * 常规名额已由 selectRecall 分配。按最终顺序仅为一个实际发送原文的重点命中补齐相邻摘要。
+ * 先按重排名次决定哪条原文可带邻楼，再按实际内容分组排序。保留入选顺序供事件与调试使用。
  * 返回文本及分档，供调试面板标记独立 BM25 补位和重排结果。
  */
 function buildRecallText(
@@ -812,34 +813,33 @@ function buildRecallText(
   const tiers = new Map<string, InjectedTier>();
   const picked = neighbors.length ? new Set(selected.map(s => s.hit.leafId)) : undefined;
   let attached = false;
-  const chunks: string[] = [];
+  const chunks: { full: boolean; floor: number; text: string }[] = [];
+  function add(hit: HybridHit, text: string, kind: InjectedTier) {
+    const floor = hit.msgIndex != null && hit.msgIndex >= 0 ? hit.msgIndex : Number.MAX_SAFE_INTEGER;
+    chunks.push({ full: kind === 'full', floor, text });
+    tiers.set(hit.leafId, kind);
+  }
   for (const { hit: h, tier } of selected) {
     const full = tier === 'full' && h.mesFull ? cleanBody(h.mesFull).trim() : '';
     const body = full || (h.document || '').trim();
     if (!body) continue;
-    tiers.set(h.leafId, tier);
-    const chunk = fmtChunk(h, body, !!full, selfScope, now);
+    add(h, fmtChunk(h, body, !!full, selfScope, now), full ? 'full' : 'brief');
     if (full && picked && !attached && h.scope === selfScope && h.msgIndex != null) {
-      const before: string[] = [], after: string[] = [];
       for (const { hit, anchors } of neighbors) {
         if (!anchors.includes(h.leafId) || picked.has(hit.leafId) || hit.msgIndex == null) continue;
         const summary = hit.document.trim();
         if (!summary) continue;
         const note = fmtChunk(hit, summary, false, selfScope, now);
-        (hit.msgIndex < h.msgIndex ? before : after).push(`（相邻摘要）${note}`);
-        tiers.set(hit.leafId, 'neighbor');
-      }
-      if (before.length || after.length) {
-        chunks.push(...before, chunk, ...after);
+        add(hit, `（#${h.msgIndex} 的相邻摘要）${note}`, 'neighbor');
         attached = true;
-        continue;
       }
     }
-    chunks.push(chunk);
   }
   if (!chunks.length) return { text: '', tiers };
+  // 无楼号的条目放在各组末尾，同楼号或都无楼号时保留原顺序。
+  chunks.sort((a, b) => Number(b.full) - Number(a.full) || a.floor - b.floor);
   // 首尾私密简报框定,避免主模型把召回回忆当成要复述/输出的模板
-  return { text: `${MEMORY_BRIEFING_NOTE}\n[相关回忆]\n${chunks.join('\n\n')}\n${MEMORY_BRIEFING_END}`, tiers };
+  return { text: `${MEMORY_BRIEFING_NOTE}\n[相关回忆]\n${chunks.map(c => c.text).join('\n\n')}\n${MEMORY_BRIEFING_END}`, tiers };
 }
 
 /**
