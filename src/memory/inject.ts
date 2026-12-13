@@ -1,4 +1,4 @@
-import { summaryPermission, dailyTableText, persistentEventText } from '@/mnemosyne/bridge';
+import { summaryPermission, promptState } from '@/mnemosyne/bridge';
 /**
  * 把记忆注入回主对话上下文。
  *
@@ -632,7 +632,7 @@ export function buildStateInjectionText(): string {
   const recentResolved = selectRecentResolvedPlans(memory.plans, apiSettings.recentResolvedPlansCount);
   if (recentResolved.length) st.push(`近期已了结(已结案,含了结方式/原因;勿当未完成再推进/重复记录):\n${fmtResolvedPlans(recentResolved, false)}`);
 
-  const eventText = persistentEventText();
+  const { eventText, tableText: customTables } = promptState();
   if (eventText) st.push(eventText);
 
   // 自定义变量:发当前状态 + 各字段「含义」给主模型(帮它理解并保持数值/设定连贯),明确框定为只读。
@@ -653,7 +653,6 @@ export function buildStateInjectionText(): string {
   // 但只要存在摘要或时间/地点就值得带上整块)
   const hasProtagonist = inj.protagonist && Object.values(memory.protagonist).some(value => typeof value === 'string' && !!oneLine(value));
   const hasState = memory.state.time || memory.state.location || (inj.sceneFocus && memory.state.sceneFocus) || hasProtagonist || (itemsOn && memory.items.length) || (scenesOn && memory.scenes.length) || (npcsOn && memory.npcs.length) || openPlans.length || !!eventText || hasVarState || (inj.lifeDetails && memory.lifeDetails.length);
-  const customTables = dailyTableText();
   if (!hasState && !customTables) return '';
   if (customTables) st.push(customTables);
   // 首尾私密简报框定,避免主模型把状态快照当成要复述/输出的模板(正文后跟吐一份状态)

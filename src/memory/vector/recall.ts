@@ -3,7 +3,7 @@ import { prioritizeRrf } from './contextRecall';
 import { abortable } from './abort';
 import type { SummaryTags } from '../contextTags';
 import { memory } from '../store';
-import { dailyInstalled, syncDaily, canonicalLeaves, recallHostVersion } from '@/mnemosyne/bridge';
+import { dailyInstalled, syncDaily, canonicalLeaves, recallHostVersion, syncedEventProjection } from '@/mnemosyne/bridge';
 import { activeLibrary } from '@/mnemosyne/db';
 import { current } from '@/mnemosyne/canonical';
 import { fingerprint as digest } from '@/mnemosyne/model';
@@ -19,7 +19,7 @@ import { settings as dailySettings } from '@/mnemosyne/jobs';
  *  4. 先选原文，再依次从本地、RRF 和向量榜补摘要，组内按楼层升序注入。
  *  5. 所有条目共享身份去重与注入总额；BM25/向量都排除当前全文窗口。
  *
- * 失败/未配置全程静默降级(清空注入槽),向量是增强项,绝不阻断生成。
+ * 失败/未配置全程静默降级(仅清空召回槽),向量是增强项,绝不阻断生成。
  */
 
 import { getContext, type STMessage } from '@/st/context';
@@ -256,11 +256,14 @@ export function clearRecallInjection(reason = '聊天、记忆或设置已改变
   getContext()?.setExtensionPrompt?.(RECALL_INJECT_KEY, '', IN_CHAT, recallInjectionDepth(), false, ROLE_SYSTEM, null);
 }
 
+/** 仅由当前生成入口传入；单独召回时自行同步。 */
+export type RecallArchive = { view: Awaited<ReturnType<typeof syncDaily>> } | { error: unknown };
+
 /**
  * 执行一次阻塞召回并写注入槽。在生成拦截器放行路径里 await。
- * 任何失败都清空槽并返回(静默降级)。
+ * 失败只影响本次召回，基础记忆由生成入口独立核验。
  */
-export async function runVectorRecall(signal?: AbortSignal): Promise<void> {
+export async function runVectorRecall(signal?: AbortSignal, archive?: RecallArchive): Promise<void> {
   if (!recallActiveHere()) {
     clearRecallInjection();
     return;
@@ -286,7 +289,7 @@ export async function runVectorRecall(signal?: AbortSignal): Promise<void> {
   resetRecallDebug();
   run.promise = Promise.resolve().then(async () => {
     run.controller.signal.throwIfAborted();
-    return abortable(executeVectorRecall(run.controller.signal), run.controller.signal);
+    return abortable(executeVectorRecall(run.controller.signal, archive), run.controller.signal);
   }).catch(error => {
     if (activeRecall !== run) return;
     console.warn('[柏宝书向量] 召回失败(降级为不召回):', error);
@@ -312,7 +315,7 @@ export async function runVectorRecall(signal?: AbortSignal): Promise<void> {
   return run.promise;
 }
 
-async function executeVectorRecall(signal: AbortSignal): Promise<void> {
+async function executeVectorRecall(signal: AbortSignal, archive?: RecallArchive): Promise<void> {
   const database = currentVectorDb()!;
   const ctx = getContext()!;
   const chat = recallInputChat(ctx.chat);
@@ -329,13 +332,28 @@ async function executeVectorRecall(signal: AbortSignal): Promise<void> {
     if (error) recallDebug.detail += `${String(error)}\n`;
   };
   let canonicalView: Awaited<ReturnType<typeof syncDaily>> | null = null;
+  let canonicalLib: Awaited<ReturnType<typeof activeLibrary>> | null = null;
+  let preparedEvents: EventCard[] | undefined;
   if (dailyInstalled()) {
     setRecallStatus('进行中…归档');
-    try { canonicalView = await syncDaily(); } catch (error) { signal.throwIfAborted(); failSummary('归档失败', error); }
+    try {
+      if (archive && 'error' in archive) throw archive.error;
+      // 生成入口刚核验过的同一档案无需再读库、刷新注入。来源发生变化则重新同步。
+      if (archive) {
+        const lib = await activeLibrary();
+        signal.throwIfAborted();
+        const projection = syncedEventProjection(lib, archive.view);
+        if (projection) {
+          canonicalLib = lib;
+          canonicalView = archive.view;
+          preparedEvents = projection.cards;
+        }
+      }
+      canonicalView ??= await syncDaily();
+    } catch (error) { signal.throwIfAborted(); failSummary('归档失败', error); }
   }
   signal.throwIfAborted();
-  let canonicalLib: Awaited<ReturnType<typeof activeLibrary>> | null = null;
-  if (canonicalView) {
+  if (canonicalView && !canonicalLib) {
     try { canonicalLib = await activeLibrary(); }
     catch (error) { signal.throwIfAborted(); failSummary('档案读取失败', error); canonicalView = null; }
   }
@@ -372,7 +390,7 @@ async function executeVectorRecall(signal: AbortSignal): Promise<void> {
   const relevantEvents = (cards: EventCard[]) => cards.filter(c => c.members.some(m => localById.has(m.memory)));
   let eventCards: EventCard[] = [];
   if (canonicalView) {
-    try { eventCards = relevantEvents((await eventView(canonicalLib!, canonicalView)).cards); }
+    try { eventCards = relevantEvents(preparedEvents ?? (await eventView(canonicalLib!, canonicalView)).cards); }
     catch (error) { signal.throwIfAborted(); failSummary('事件读取失败', error); canonicalView = null; }
   }
   if (!stillCurrent()) return;

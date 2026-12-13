@@ -1,3 +1,4 @@
+import type { MemSummary } from '@/memory/types';
 import { sourceSnapshot, sameSourceSnapshot } from '@/memory/source-snapshot';
 import { higherMergePlan, higherHostMemory } from './higher-summary-confirmation';
 import { unarchivedHigherSummaryRows, type UnarchivedHigherSummary } from './unarchived-higher-summaries';
@@ -41,7 +42,7 @@ import {
     type HostMemory,
     type MemoryStatus,
 } from './canonical';
-import { row, check, type CapturedView, type SourceRef, type Branch, type Binding, type MemoryView, type MemoryRevision, type TableDef, type TableRow } from './model';
+import { row, check, type CapturedView, type SourceRef, type Branch, type Binding, type MemoryView, type MemoryRevision, type TableDef, type TableRow, type TableCommit } from './model';
 export const dailyState = reactive({
     status: '未归档',
     error: '',
@@ -93,11 +94,18 @@ let lastCache: DailyCache | null = null;
 // 已验证的基础注入投影独立于正在写入的档案缓存；只沿已证明无关的变化续用。
 // Publication itself is reactive: warm recovery may restore the same projection
 // without changing dailyState.revision. Mounted chat cards must still leave null.
-const injectionCache = shallowRef<DailyCache | null>(null);
+type InjectionProjection = Omit<DailyCache, 'memberships'> & { memberships: MembershipProjection | null };
+const injectionCache = shallowRef<InjectionProjection | null>(null);
 const noUnarchived = new Map<number, UnarchivedSummary>();
 export const unarchivedSummaries = computed(() => dailyState.pending ? noUnarchived : injectionCache.value?.unarchived ?? noUnarchived);
-// This grants historical text only, never current archive/body/table/recall access.
-let promptHistory: { allowed: Set<string>; current: () => boolean } | null = null;
+// 只为本次提示提供文字，不把截短的前缀发布为可读写的完整档案。
+type PromptState = Pick<DailyCache, 'eventText' | 'tableText'>;
+let promptHistory: {
+    host: string; allowed: Set<string>; current: (host: string) => boolean; state: () => PromptState | undefined;
+} | null = null;
+function checkedPromptHistory() {
+    return promptHistory?.current(promptHistory.host) ? promptHistory : null;
+}
 let parallelHost: { host: string; version: string } | null = null;
 let serial: Promise<unknown> = Promise.resolve();
 let timer: ReturnType<typeof setTimeout> | undefined;
@@ -205,9 +213,12 @@ export function recallHostVersion(): string {
     return JSON.stringify([recallGuardRevision,
         getContext()?.chat.map(m => !m.is_user && !!m.is_system)]);
 }
-function readableProjection(): DailyCache | null {
-    return injectionCache.value && injectionCache.value.activation === libraryActivationGeneration() &&
-        injectionCache.value.host === hostVersion() ? injectionCache.value : null;
+function readableProjection(): InjectionProjection | null {
+    const projection = injectionCache.value;
+    if (!projection || projection.activation !== libraryActivationGeneration()) return null;
+    const binding = getContext()?.chatMetadata[BINDING_KEY] as { branch?: string; scope?: string } | undefined;
+    if (binding?.branch !== projection.view.branch.id || binding.scope !== hostScope()) return null;
+    return projection.host === hostVersion() ? projection : null;
 }
 /** 在已校验来源之后、同步落叶之前调用；返回的提交器不得跨 await 使用。 */
 export function beginVisibleSummaryCommit(floor: number): () => void {
@@ -237,7 +248,27 @@ export function beginVisibleSummaryCommit(floor: number): () => void {
     };
 }
 
-function appendedProjection(host: string): DailyCache | null {
+/** 同步追加独立的新父节点。归档完成前仍只允许原来的子节点，不能提前使用新文字。
+ * 只覆盖这一次 push，导入、替换和任何已经失效的来源仍由常规通知重新核验。 */
+export function appendHigherSummary(record: MemSummary) {
+    const projection = installed && !record.imported ? readableProjection() : null;
+    const prefix = installed && !record.imported && !projection ? checkedPromptHistory() : null;
+    const previous = projection ?? prefix;
+    memory.summaries.push(record);
+    if (!previous || previous.allowed.has(record.id)) return;
+    const host = hostVersion();
+    const version = parallelHost?.host === previous.host ? parallelHost.version : previous.host;
+    parallelHost = { host, version };
+    // 仅保留可注入的已核验内容；楼层卡片的关联标记仍等新总结归档后再发布。
+    if (projection) injectionCache.value = { ...projection, host, memberships: null };
+    if (prefix) prefix.host = host;
+    // 原有的 summaries.length 监听仍会调度一次归档，重复通知不清空注入。
+    scheduledHost = host;
+    dailyState.generation++;
+    dailyState.pending = true;
+}
+
+function appendedProjection(host: string): InjectionProjection | null {
     if (!injectionCache.value) return null;
     const before = JSON.parse(injectionCache.value.host), after = JSON.parse(host);
     if (before[0] !== after[0] || before[3] !== after[3] || JSON.stringify(before[2]) !== JSON.stringify(after[2]) ||
@@ -300,9 +331,39 @@ export function dailyInstalled() {
 }
 export function summaryPermission(): (hostId: string) => boolean {
     if (!installed) return () => true;
-    const allowed = readableProjection()?.allowed ?? (promptHistory?.current() ? promptHistory.allowed : new Set<string>());
+    const allowed = readableProjection()?.allowed ?? checkedPromptHistory()?.allowed ?? new Set<string>();
     return (hostId) => allowed.has(hostId);
 }
+/** 同一次状态注入共享一次核验。未创建的 swipe 只使用单独确认过的文字。 */
+export function promptState(): PromptState {
+    const source = readableProjection() ?? checkedPromptHistory()?.state();
+    return { eventText: source?.eventText ?? '', tableText: source?.tableText ?? '' };
+}
+
+/** 不回放旧事件和旧表格。仅沿用仍有效、且早于被改写楼层的当前版本。 */
+async function swipePromptState(lib: Awaited<ReturnType<typeof activeLibrary>>, prior: DailyCache,
+    view: CapturedView, validity: Map<string, MemoryStatus>): Promise<() => PromptState | undefined> {
+    const unchanged = () => prior.activation === libraryActivationGeneration() && prior.changeVersion === lib.changes.version;
+    if (!unchanged() || apiSettings.summaryOnlyMode) return () => undefined;
+    const valid = (id: string) => validity.get(id) === 'valid';
+    const eventText = renderPersistentEvents(prior.eventProjection.cards.filter(({ meta, members }) =>
+        meta.cutoff <= view.cutoff && members.every(m => m.cutoff <= view.cutoff && valid(m.memory)) &&
+        meta.refs.every(valid) && (meta.summarized ?? []).every(valid) && (!meta.latestProgress || valid(meta.latestProgress.memory))));
+    let tableText = '';
+    const head = view.branch.tableHead;
+    if (prior.tableText && head && head === prior.view.branch.tableHead && !view.branch.tableHistoryGap &&
+        prior.view.memories.every(m => prior.validity.get(m.id) !== 'valid' || valid(m.id))) {
+        // 仅核对当前表格提交的截止楼，不载入整条历史，也不恢复已隐藏或删除的行。
+        try {
+            const commit = await lib.get<TableCommit>('table_history', head);
+            if (commit?.branch === view.branch.id && !commit.gap && commit.cutoff <= view.cutoff) tableText = prior.tableText;
+        } catch (error) {
+            console.warn('[柏宝书] swipe 表格版本核对失败，跳过本次表格注入', error);
+        }
+    }
+    return () => unchanged() ? { eventText, tableText } : undefined;
+}
+
 /** Restore only unaffected, verified history at the uncreated-swipe prompt boundary.
  * The archive remains pending; this path performs no host or database writes. */
 export async function preparePromptHistory(type: string | undefined): Promise<boolean> {
@@ -310,17 +371,23 @@ export async function preparePromptHistory(type: string | undefined): Promise<bo
     return serializeDailyActivation(async () => {
         promptHistory = null;
         const prior = lastCache, chat = getContext()?.chat, host = hostVersion(), epoch = bindingEpoch;
-        if (!prior || !chat) return false;
+        const policy = summaryPolicyEpoch;
+        if (!prior || !chat || summaryCachePolicy !== policy) return false;
         const prefix = await replyFinality.assertPromptPrefix(type);
         if (!prefix) return false;
-        const before = JSON.parse(prior.host), after = JSON.parse(host);
-        // A different preceding message, summary payload or binding is not a swipe-only change.
-        if (before[0] !== after[0] || before[1].length !== after[1].length ||
-            prior.view.refs.length !== chat.length || JSON.stringify(before[2]) !== JSON.stringify(after[2]) ||
-            JSON.stringify(before[1].slice(0, prefix.cutoff)) !== JSON.stringify(after[1].slice(0, prefix.cutoff))) return false;
+        // 快速右划时，上一版答复可能还没归档。允许档案恰好止于前一条用户消息，
+        // 仍逐楼核对全部前缀和总结，排除旧答复及依赖它的所有压缩节点。
+        const baseline = summaryBaselines.get(prior);
+        if (!baseline || baseline.scope !== hostScope() || baseline.messages.length !== prior.view.refs.length ||
+            (baseline.messages.length !== chat.length &&
+                !(baseline.messages.length === prefix.cutoff && chat[prefix.cutoff - 1]?.is_user)) ||
+            !sameSourceSnapshot(memory.summaries, baseline.summaries)) return false;
+        for (let i = 0; i < prefix.cutoff; i++) {
+            if (!sameSourceSnapshot(hostMessageVersion(chat[i]), baseline.messages[i])) return false;
+        }
         const library = activeLibrary(), lib = await library;
-        const currentHost = () => installed && bindingEpoch === epoch && getContext()?.chat === chat &&
-            hostVersion() === host && activeLibrary() === library && lastCache === prior && prefix.current() &&
+        const currentHost = (expected = host) => installed && bindingEpoch === epoch && summaryPolicyEpoch === policy &&
+            getContext()?.chat === chat && hostVersion() === expected && activeLibrary() === library && lastCache === prior && prefix.current() &&
             (getContext()?.chatMetadata[BINDING_KEY] as { branch?: string; scope?: string } | undefined)?.branch === prior.view.branch.id &&
             (getContext()?.chatMetadata[BINDING_KEY] as { scope?: string } | undefined)?.scope === hostScope();
         if (!currentHost() || lib.db.name !== prior.library || await archiveWasDeleted(lib, hostScope())) return false;
@@ -328,8 +395,13 @@ export async function preparePromptHistory(type: string | undefined): Promise<bo
         if (!currentHost() || view.branch.head !== prior.view.branch.head || view.branch.view !== prior.view.branch.view ||
             view.branch.epoch !== prior.view.branch.epoch) return false;
         const validity = await statuses(lib, view);
+        if (!currentHost()) return false;
+        const state = await swipePromptState(lib, prior, view, validity);
         if (!await current(lib, view) || !currentHost()) return false;
-        promptHistory = { allowed: projectView(view, validity).allowed, current: currentHost };
+        const allowed = allowedHostIds(view, validity);
+        promptHistory = { host, allowed, current: currentHost, state };
+        // 初次检查未生成页会更新回复状态。同一轮的延后渲染通知不代表正文又变了。
+        scheduledHost = host;
         return true;
     });
 }
@@ -402,8 +474,8 @@ async function projectEvents(lib: Awaited<ReturnType<typeof activeLibrary>>, vie
 /** syncDaily also checks lightweight chain organization flags on a warm hit.
  * A projection published by another entry point is equally reusable. */
 export function syncedEventProjection(lib: Awaited<ReturnType<typeof activeLibrary>>, view: CapturedView, _beforeRevision?: number): EventView | null {
-    return cache?.view === view && cache.activation === libraryActivationGeneration() && cache.changeVersion === lib.changes.version &&
-        cache.library === lib.db.name && cache.host === hostVersion() ? cache.eventProjection : null;
+    return cache?.view === view && cache.changeVersion === lib.changes.version &&
+        cache.library === lib.db.name && readableProjection() === cache ? cache.eventProjection : null;
 }
 export function persistentEventText(): string {
     return readableProjection()?.eventText ?? '';
@@ -449,8 +521,11 @@ export function currentEventDirectory(): EventHint[] {
 export function canonicalLeaves(): CanonicalLeaf[] {
     return readableProjection()?.leaves ?? [];
 }
+function allowedHostIds(view: CapturedView, validity: Map<string, MemoryStatus>) {
+    return new Set(view.memories.filter(m => validity.get(m.id) === 'valid').map(m => m.hostId));
+}
 function projectView(view: CapturedView, validity: Map<string, MemoryStatus>) {
-    const allowed = new Set(view.memories.filter((m) => validity.get(m.id) === 'valid').map((m) => m.hostId));
+    const allowed = allowedHostIds(view, validity);
     const sourcePositions = new Map(view.refs.map((r, i) => [r.message, i]));
     const leaves: CanonicalLeaf[] = view.memories
         .filter((m) => m.level === 0 && !m.seed && validity.get(m.id) === 'valid')

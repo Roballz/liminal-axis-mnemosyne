@@ -3,7 +3,7 @@ import { dailyInstalled, hostScope, syncDaily, preparePromptHistory } from '@/mn
 import { getContext } from '@/st/context';
 import { handleGenerationIntercept } from './engine';
 import { refreshInjection } from './inject';
-import { runVectorRecall, shouldRecallForType } from './vector/recall';
+import { runVectorRecall, shouldRecallForType, type RecallArchive } from './vector/recall';
 
 /** 宿主在组装提示词前 await；基础记忆同步不能依赖可选的向量召回。 */
 export async function prepareGeneration(abort: (immediately: boolean) => void, type: string | undefined): Promise<void> {
@@ -14,35 +14,34 @@ export async function prepareGeneration(abort: (immediately: boolean) => void, t
     abort(true);
     return false;
   };
-  let prefixPrepared = false;
+  let archive: RecallArchive | undefined;
   try {
     if (await handleGenerationIntercept(type, abort) || !sameChat()) return;
     if (!shouldRecallForType(type)) return;
     if (engineActiveHere() && dailyInstalled()) {
       try {
         // swipe/重新生成会立即撤销摘要权限；不要抢在防抖归档完成前读取空槽。
-        await syncDaily();
+        archive = { view: await syncDaily() };
       } catch (error) {
+        archive = { error };
         // 保持既有归档失败降级：不重用失效摘要，不把可选记忆故障变成生成硬阻塞。
         console.warn('[柏宝书] 生成前记忆同步失败(仅使用仍有效的注入)', error);
       }
       if (!sameChat()) return;
-      // Query Rewrite builds its own history before the main reply prompt. A
-      // not-yet-created swipe can use only the checked read-only prefix, so make
-      // that permission available before optional recall starts as well.
-      try { prefixPrepared = await preparePromptHistory(type); }
+      // Query 自行读取历史。新 swipe 只能取得当前轮已核验的历史前缀。
+      try { await preparePromptHistory(type); }
       catch (error) { console.warn('[柏宝书] 生成前历史核对失败(不使用未核实摘要)', error); }
       if (!sameChat()) return;
-      refreshInjection();
     }
-    await runVectorRecall();
+    try {
+      await runVectorRecall(undefined, archive);
+    } catch (error) {
+      console.warn('[柏宝书] 召回异常，继续使用基础记忆', error);
+    }
     if (!sameChat()) return;
-    // Optional recall may clear the full projection on a failed sync. Reuse only
-    // the permission already pinned to this swipe; re-preparing here could grant
-    // a later same-chat generation after the original run changed mid-request.
-    if (prefixPrepared && engineActiveHere() && dailyInstalled()) {
-      refreshInjection();
-    }
+    // 同步成功时已经注入过。把原本紧随同步的重复刷新移到放行前，
+    // 只按当前权限重建基础槽，绝不回填旧文本或重新授予 swipe 权限。
+    if (archive && engineActiveHere() && dailyInstalled()) refreshInjection();
   } catch (error) {
     if (!sameChat()) return;
     console.error('[柏宝书] 生成拦截器异常(放行本次生成)', error);

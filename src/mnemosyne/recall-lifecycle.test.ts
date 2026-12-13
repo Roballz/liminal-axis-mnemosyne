@@ -400,3 +400,15 @@ test('archived body text stays out of live guard keys and the persistent recall 
   ctx.chat[2].mes = 'X' + prefix.slice(1);
   expect(hostVersion()).not.toBe(before);
 });
+
+test.each(['normal', 'regenerate'])('%s 仅摘要召回时 Query 失败，仍注入前情、事件、状态和时间提示', async type => {
+  vi.mocked(rewrite.rewriteQuery).mockRejectedValueOnce(new Error('合成 Query 超时'));
+  const abort = vi.fn();
+  await prepareGeneration(abort, type);
+  expect(rewrite.rewriteQuery).toHaveBeenCalledOnce();
+  expect(recallDebug.status).toContain('召回失败：Query');
+  expect(injected()).toBe('');
+  expectBaseInjection();
+  expect(promptText('mnemosyne_time_tag')).toBeTruthy();
+  expect(abort).not.toHaveBeenCalled();
+});

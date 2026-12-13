@@ -25,14 +25,14 @@ function deferred() {
   return { promise, resolve };
 }
 
-test('等待基础归档完成再刷新及召回，不使用防抖时长猜测', async () => {
+test('先完成基础归档再召回，放行前按当前权限刷新一次', async () => {
   const pending = deferred(), abort = vi.fn(); mocks.sync.mockReturnValueOnce(pending.promise);
   const generation = prepareGeneration(abort, 'swipe');
   await vi.waitFor(() => expect(mocks.sync).toHaveBeenCalledOnce());
   expect(mocks.refresh).not.toHaveBeenCalled(); expect(mocks.recall).not.toHaveBeenCalled();
   pending.resolve(); await generation;
   expect(mocks.refresh).toHaveBeenCalledOnce(); expect(mocks.recall).toHaveBeenCalledOnce();
-  expect(mocks.refresh.mock.invocationCallOrder[0]).toBeLessThan(mocks.recall.mock.invocationCallOrder[0]);
+  expect(mocks.refresh.mock.invocationCallOrder[0]).toBeGreaterThan(mocks.recall.mock.invocationCallOrder[0]);
   expect(abort).not.toHaveBeenCalled();
 });
 
@@ -67,4 +67,15 @@ test('积压已拦截时不归档或召回', async () => {
 test.each(['active', 'installed'] as const)('%s 关闭时不启动新增归档', async flag => {
   mocks[flag] = false; await prepareGeneration(vi.fn(), 'normal');
   expect(mocks.sync).not.toHaveBeenCalled(); expect(mocks.refresh).not.toHaveBeenCalled();
+});
+
+test('可选召回意外抛错也执行最后一次基础注入', async () => {
+  const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  try {
+    mocks.recall.mockRejectedValueOnce(new Error('合成故障'));
+    const abort = vi.fn();
+    await prepareGeneration(abort, 'normal');
+    expect(mocks.refresh).toHaveBeenCalledOnce();
+    expect(abort).not.toHaveBeenCalled();
+  } finally { warning.mockRestore(); }
 });

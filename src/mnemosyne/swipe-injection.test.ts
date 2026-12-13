@@ -5,8 +5,9 @@ import { prepareGeneration } from '@/memory/generation';
 import { currentVectorDb, recallScopes } from '@/memory/vector/scope';
 import { recallDebug } from '@/memory/vector/debug';
 import * as bridge from './bridge';
-import { buildHistoryInjectionText } from '@/memory/inject';
+import { buildHistoryInjectionText, refreshInjection } from '@/memory/inject';
 import { memory } from '@/memory/store';
+import { addSummary } from '@/memory/apply';
 import { createEmptyMemory } from '@/memory/types';
 import type { STContext, STMessage } from '@/st/context';
 import { Library, activateLibrary, freshLibraryName } from './db';
@@ -14,7 +15,9 @@ import { bindDaily, syncDaily, dailyState, canonicalLeaves, preparePromptHistory
 import { capture, statuses, confirmRecoveredSummaries } from './canonical';
 import * as canonical from './canonical';
 import { exportLibrary } from './migration';
-import { row, type MemoryRevision, type Review, type Branch } from './model';
+import { editEvent } from './events';
+import { applyRows, newTable, saveTable } from './tables';
+import { row, type TableDef, type MemoryRevision, type Review, type Branch } from './model';
 import { REPLY_FINALITY_KEY } from './reply-finality';
 import * as engine from '@/memory/engine';
 import * as embedding from '@/memory/vector/embed';
@@ -44,7 +47,7 @@ beforeEach(async () => {
     ctx.chat[3].swipe_id = 0; ctx.chat[3].swipes = [ctx.chat[3].mes];
     const handlers = new Map<string, ((...args: any[]) => unknown)[]>();
     const keys = ['GENERATION_STARTED', 'GENERATION_STOPPED', 'GENERATION_ENDED', 'CHARACTER_MESSAGE_RENDERED', 'STREAM_TOKEN_RECEIVED',
-        'MESSAGE_RECEIVED', 'MESSAGE_EDITED', 'MESSAGE_UPDATED', 'MESSAGE_SWIPED', 'MESSAGE_SENT', 'CHAT_CHANGED'];
+        'MESSAGE_RECEIVED', 'MESSAGE_EDITED', 'MESSAGE_UPDATED', 'MESSAGE_SWIPED', 'MESSAGE_SENT', 'MESSAGE_DELETED', 'CHAT_CHANGED'];
     ctx.eventTypes = Object.fromEntries(keys.map(key => [key, key])) as any;
     ctx.eventSource = { on: (key, fn) => handlers.set(key, [...(handlers.get(key) ?? []), fn]), off: () => {} };
     emit = async (key, ...args) => { for (const callback of handlers.get(key) ?? []) await callback(...args); };
@@ -132,7 +135,7 @@ test.each([false, true])('real generation/bridge/recall: vector=%s normal, swipe
         await start(type); const abort = vi.fn(); sync.mockClear();
         await prepareGeneration(abort, type);
         expect(injected()).toContain('未受影响的历史摘要'); expect(abort).not.toHaveBeenCalled();
-        expect(sync).toHaveBeenCalledTimes(enabled ? 2 : 1); // Real active recall performs its second full sync.
+        expect(sync).toHaveBeenCalledOnce(); // 召回复用本轮已经检查过的归档结果。
         if (enabled) {
             // A blocked archive used to be silently reported as no recall needed.
             if (recallDebug.summaryStatus === '归档失败') {
@@ -260,4 +263,177 @@ test.each(['run', 'head', 'view', 'binding-scope', 'prefix-leaf'] as const)('a %
     });
     await prepareGeneration(vi.fn(), 'swipe');
     expect(injected()).toBe(''); expect(summaryAllowed('history')).toBe(false);
+});
+
+// TT emits GENERATION_STARTED before deleting the old answer for regenerate.
+// Observe the live host prompts at the interceptor boundary, not just call history.
+async function queryFailureSetup(type: string) {
+    const slots: Record<string, {value: string; depth: number}> = {};
+    Object.assign(ctx, { extensionPrompts: slots });
+    vi.mocked(ctx.setExtensionPrompt!).mockImplementation((key, value, _pos, depth) => { slots[key] = { value, depth }; });
+    memory.summaries.push({ id: 'verified', text: '合成高层前情', level: 1, auto: true, childIds: ['history'], createdAt: 2 });
+    if (type === 'normal') ctx.chat.pop();
+    await syncDaily();
+    const request = queryRequest(2);
+    if (type === 'regenerate') {
+        await emit('GENERATION_STARTED', type);
+        ctx.chat.pop();
+        await emit('MESSAGE_DELETED', 3);
+    } else await start(type);
+    return { slots, request };
+}
+
+test.each(['normal', 'regenerate', 'swipe'])('%s Query 失败只清召回，保留有效的顶部高层前情', async type => {
+    const { slots, request } = await queryFailureSetup(type);
+    request.mockResolvedValueOnce(new Response('合成故障', { status: 503 }));
+    await prepareGeneration(vi.fn(), type);
+    expect(recallDebug.status).toContain('召回失败：Query');
+    expect(slots.mnemosyne_vector_recall.value).toBe('');
+    expect(slots.mnemosyne_memory_history).toMatchObject({ depth: 9999, value: expect.stringContaining('合成高层前情') });
+});
+
+test.each(['normal', 'regenerate', 'swipe'])('%s Query 失败时补回等待中丢失的宿主提示槽', async type => {
+    const { slots, request } = await queryFailureSetup(type);
+    request.mockImplementationOnce(async () => {
+        delete slots.mnemosyne_memory_history;
+        throw new Error('合成 Query 超时');
+    });
+    await prepareGeneration(vi.fn(), type);
+    expect(recallDebug.status).toContain('召回失败：Query');
+    expect(slots.mnemosyne_memory_history?.value).toContain('合成高层前情');
+    expect(slots.mnemosyne_vector_recall.value).toBe('');
+    expect(request).toHaveBeenCalledOnce();
+});
+
+test.each(['normal', 'regenerate', 'swipe'])('%s Query 等待中后台追加高层总结，放行时前情不留空', async type => {
+    const { slots, request } = await queryFailureSetup(type);
+    request.mockImplementationOnce(async () => {
+        addSummary({ id: 'later', text: '新高层前情', level: 2, auto: true, childIds: ['verified'] });
+        refreshInjection();
+        throw new Error('合成 Query 失败');
+    });
+    await prepareGeneration(vi.fn(), type);
+    expect(request).toHaveBeenCalledOnce();
+    expect(slots.mnemosyne_memory_history.value).toContain('合成高层前情');
+    expect(slots.mnemosyne_memory_history.value).not.toContain('新高层前情');
+    expect(recallDebug.status).toContain('召回失败：Query');
+    expect(slots.mnemosyne_vector_recall.value).toBe('');
+});
+
+test('上次答复尚未归档即新建 swipe，仍可核验截至最新用户楼的完整历史', async () => {
+    const tail = ctx.chat.pop()!;
+    await syncDaily();
+    ctx.chat.push(tail);
+    await start();
+    await prepareGeneration(vi.fn(), 'swipe');
+    expect(injected()).toContain('未受影响的历史摘要');
+    expect(injected()).not.toContain('上一版末楼正文');
+    expect(canonicalLeaves()).toEqual([]);
+    expect(dailyState.pending).toBe(true);
+});
+
+test('swipe Query 等待中同一轮重复通知不撤销已核验的前情', async () => {
+    const { slots, request } = await queryFailureSetup('swipe');
+    request.mockImplementationOnce(async () => {
+        bridge.scheduleDaily();
+        throw new Error('合成 Query 超时');
+    });
+    await prepareGeneration(vi.fn(), 'swipe');
+    expect(request).toHaveBeenCalledOnce();
+    expect(slots.mnemosyne_memory_history.value).toContain('合成高层前情');
+    expect(summaryAllowed('history')).toBe(true);
+});
+
+test.each(['normal', 'regenerate', 'swipe'])('%s Query 中明确撤销权限后，不能回填旧提示', async type => {
+    const { slots, request } = await queryFailureSetup(type);
+    request.mockImplementationOnce(async () => {
+        invalidateDaily('合成权限已撤销');
+        throw new Error('合成 Query 失败');
+    });
+    await prepareGeneration(vi.fn(), type);
+    expect(request).toHaveBeenCalledOnce();
+    expect(slots.mnemosyne_memory_history.value).toBe('');
+    expect(slots.mnemosyne_vector_recall.value).toBe('');
+    expect(summaryAllowed('history')).toBe(false);
+});
+
+async function addStateAtCurrentFloor() {
+    apiSettings.summaryOnlyMode = false;
+    const initial = await syncDaily();
+    await editEvent(lib, initial, null, { title: '合成前情约定', status: 'open', keywords: [] },
+        { memory: initial.memories[0].id, active: true, kind: 'progress' });
+    const def = newTable(initial, '合成状态表');
+    def.columns = [{ id: 'key', name: '事项', type: 'text', mode: 'replace', description: '' }];
+    await saveTable(lib, await syncDaily(), def);
+    await applyRows(lib, await syncDaily(), (await lib.get<TableDef>('custom_table_defs', def.id))!,
+        [{ row_id: null, values: { key: '合成前情记录' } }], false);
+    await syncDaily();
+}
+
+test.each(['normal', 'regenerate', 'swipe'])('%s Query 失败后仍有旧回复之前已确认的事件和表格', async type => {
+    const tail = ctx.chat.pop()!;
+    await addStateAtCurrentFloor();
+    ctx.chat.push(tail);
+    const { slots, request } = await queryFailureSetup(type);
+    request.mockResolvedValueOnce(new Response('合成故障', { status: 503 }));
+    await prepareGeneration(vi.fn(), type);
+    expect(request).toHaveBeenCalledOnce();
+    expect(slots.mnemosyne_memory_history.value).toContain('合成高层前情');
+    expect(slots.mnemosyne_memory_state.value).toContain('合成前情约定');
+    expect(slots.mnemosyne_memory_state.value).toContain('合成前情记录');
+});
+
+test('新 swipe 不沿用被替换楼层上新增的事件或表格，不开放当前档案', async () => {
+    await addStateAtCurrentFloor();
+    expect(bridge.persistentEventText()).toContain('合成前情约定');
+    expect(bridge.dailyTableText()).toContain('合成前情记录');
+    const { slots } = await queryFailureSetup('swipe');
+    await prepareGeneration(vi.fn(), 'swipe');
+    expect(slots.mnemosyne_memory_history.value).toContain('合成高层前情');
+    expect(slots.mnemosyne_memory_state.value).not.toContain('合成前情约定');
+    expect(slots.mnemosyne_memory_state.value).not.toContain('合成前情记录');
+    expect(canonicalLeaves()).toEqual([]);
+});
+
+test('新 swipe 核验表格失败不连带丢失前情和事件，表格只检查一次', async () => {
+    const tail = ctx.chat.pop()!;
+    await addStateAtCurrentFloor();
+    ctx.chat.push(tail);
+    const { slots } = await queryFailureSetup('swipe');
+    const original = lib.get.bind(lib);
+    const reads = vi.spyOn(lib, 'get').mockImplementation((store, key) => {
+        if (store === 'table_history') throw new Error('合成表格读取失败');
+        return original(store, key);
+    });
+    await prepareGeneration(vi.fn(), 'swipe');
+    expect(reads.mock.calls.filter(([store]) => store === 'table_history')).toHaveLength(1);
+    expect(slots.mnemosyne_memory_history.value).toContain('合成高层前情');
+    expect(slots.mnemosyne_memory_state.value).toContain('合成前情约定');
+    expect(slots.mnemosyne_memory_state.value).not.toContain('合成前情记录');
+    expect(bridge.dailyTableText()).toBe('');
+    expect(bridge.persistentEventText()).toBe('');
+});
+
+test('追加父节点时不能借旧 ID 注入新文字', async () => {
+    const { slots, request } = await queryFailureSetup('normal');
+    request.mockImplementationOnce(async () => {
+        addSummary({ id: 'verified', text: '冲突的高层总结', level: 2, auto: true, childIds: ['history'] });
+        refreshInjection();
+        throw new Error('合成 Query 超时');
+    });
+    await prepareGeneration(vi.fn(), 'normal');
+    expect(request).toHaveBeenCalledOnce();
+    expect(slots.mnemosyne_memory_history.value).toBe('');
+});
+
+test('重新生成在 Query 中途换绑档案，放行前不沿用旧前情', async () => {
+    const { slots, request } = await queryFailureSetup('regenerate');
+    request.mockImplementationOnce(async () => {
+        ctx.chatMetadata.mnemosyne_binding_v1 = { scope: bridge.hostScope(), branch: 'other-branch' };
+        throw new Error('合成 Query 失败');
+    });
+    await prepareGeneration(vi.fn(), 'regenerate');
+    expect(request).toHaveBeenCalledOnce();
+    expect(slots.mnemosyne_memory_history.value).toBe('');
+    expect(slots.mnemosyne_vector_recall.value).toBe('');
 });

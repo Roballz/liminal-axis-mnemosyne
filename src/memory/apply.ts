@@ -2,7 +2,7 @@ import { TABLE_OUTPUT_KEY } from '@/mnemosyne/summary-tables';
 import { notifySummaryEdit } from '@/mnemosyne/summary-edit-signal';
 import { PLAN_TEXT_MAX_CHARS } from './limits';
 import { normalizeTags, recallTerms, shortText, resolvePlanRef, type SummaryTags } from './contextTags';
-import { dailyInstalled, markManualSummaryEdit } from '@/mnemosyne/bridge';
+import { appendHigherSummary, dailyInstalled, markManualSummaryEdit } from '@/mnemosyne/bridge';
 import { apiSettings } from '@/api/settings';
 import { getContext, setMessageText, type STMessage } from '@/st/context';
 import { fmtItemLogInline } from './prompts';
@@ -1793,7 +1793,7 @@ export function addSummary(
     importedFloorStart: s.importedFloorStart,
     importedFloorEnd: s.importedFloorEnd,
   };
-  memory.summaries.push(rec);
+  appendHigherSummary(rec);
   saveMemory();
   return rec;
 }
