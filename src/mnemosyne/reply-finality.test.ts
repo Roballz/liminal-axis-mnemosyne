@@ -248,6 +248,7 @@ test.each(['generation', 'chat', 'swipe', 'intent', 'processor'])('edit hashing 
     guard.confirmEdit(2, '已核对正文'); host.chat[2].mes = '已核对正文'; guard.editStarted(2);
     let release!: (s: string) => void;
     vi.spyOn(model, 'fingerprint').mockImplementationOnce(() => new Promise(r => { release = r; }));
+    const before = structuredClone(receipt());
     const edited = guard.edited(2), original = host.chat[2];
     if (kind === 'generation') guard.start('regenerate');
     if (kind === 'chat') host = { scope: 'chat-b', chat: [message('另一个聊天')] };
@@ -256,7 +257,7 @@ test.each(['generation', 'chat', 'swipe', 'intent', 'processor'])('edit hashing 
     if (kind === 'processor') host.processor = processor(2);
     release('not-accepted');
     expect(await edited).not.toBe(true);
-    expect(receipt(original).hash).toBe('');
+    expect(receipt(original)).toEqual(before); // No partial edited receipt, even during cancellation.
 });
 
 
@@ -532,4 +533,30 @@ test('derived-sidecar writes revoke only their exact cached receipt and cannot b
     host.chat[2].mes = host.chat[2].mes.replace('已验证旁注', '未验证旁注');
     await expect(guard.assertArchivable(false)).rejects.toMatchObject({ blocker: { reason: 'changed' } });
     expect(hash).toHaveBeenCalledTimes(1);
+});
+
+
+test('a render and concurrent archive during an edit hash cannot overwrite confirmation with pending', async () => {
+    stream(); await finish();
+    const prior = receipt();
+    guard.confirmEdit(2, '新的正文'); host.chat[2].mes = '新的正文'; guard.editStarted(2);
+    const hash = await model.fingerprint('新的正文');
+    let release!: (s: string) => void;
+    vi.spyOn(model, 'fingerprint').mockImplementationOnce(() => new Promise(r => { release = r; }));
+    const edited = guard.edited(2), archiving = guard.assertArchivable();
+    await guard.observe(); expect(receipt()).toBe(prior);
+    host.processor = null; // TT may release the finished processor during the save.
+    release(hash);
+    expect(await edited).toBe(true);
+    expect((await archiving)()).toBe(true);
+    expect(receipt()).toMatchObject({ state: 'edited', hash });
+});
+
+test('confirmation checks the active chat after a stale generation and never approves a second rewrite', async () => {
+    stream(); await finish(); host.processor = null;
+    host.chat = host.chat.slice();
+    await save(2, '已编辑');
+    await expect(guard.assertArchivable()).resolves.toBeTypeOf('function');
+    host.chat[2].mes = '未经授权的改写'; await guard.edited(2);
+    await expect(guard.assertArchivable()).rejects.toMatchObject({ blocker: { reason: 'changed' } });
 });

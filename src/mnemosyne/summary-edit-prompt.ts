@@ -6,7 +6,7 @@ import { memory } from '@/memory/store';
 import type { MemSummary } from '@/memory/types';
 import { higherHostMemory } from './higher-summary-confirmation';
 import { higherRevisionSteps, type SummaryRevisionStep } from './summary-edit-plan';
-import { getLeaf, saveLeafCorrection, editSummary } from '@/memory/apply';
+import { getLeaf, leafValid, saveLeafCorrection, editSummary } from '@/memory/apply';
 import { normalizeTags, recallFields, splitTerms, type SummaryTags, type EventHint } from '@/memory/contextTags';
 import { getContext } from '@/st/context';
 import { afterDialogClose } from '@/st/dialog-paint';
@@ -67,13 +67,20 @@ function loadStep() {
         affected: steps.slice(cursor + 1).map(item => item.label), events: pending.events, progress: '', error: '' });
 }
 
+function hasBodySummary(floor?: number) {
+    const chat = getContext()?.chat;
+    if (!chat || floor === undefined) return false;
+    const reply = chat[chat[floor]?.is_user ? floor + 1 : floor];
+    return !!reply && !reply.is_user && !reply.extra?.bbs_omit && leafValid(reply);
+}
+
 export async function prepareSummaryEditPrompt(editedFloor?: number, allowUnarchived = false,
     _before?: ReturnType<typeof priorEditReview>, body = true, target?: EditedSummary, includeTarget = false) {
     if ((!apiSettings.summaryEditPromptEnabled && !includeTarget) || !engineActiveHere()) return;
     deferSummaryEdit();
     manualReview = includeTarget;
     // Unknown edit identity must not turn the first unrelated pending L0 into a target.
-    if (body ? editedFloor === undefined : !target && editedFloor === undefined) return;
+    if (body ? !hasBodySummary(editedFloor) : !target && editedFloor === undefined) return;
     const run = ticket, scope = hostScope();
     summaryEditPrompt.progress = '';
     try {
@@ -104,7 +111,7 @@ export async function prepareSummaryEditPrompt(editedFloor?: number, allowUnarch
         if (!steps.length) return;
         pending = result; cursor = 0; loadStep();
     } catch (e) {
-        if (run === ticket && scope === hostScope()) Object.assign(summaryEditPrompt, { open: true,
+        if (run === ticket && scope === hostScope() && (!body || hasBodySummary(editedFloor))) Object.assign(summaryEditPrompt, { open: true,
             error: (e as Error).message, blocker: e instanceof ReplyFinalityError ? e.blocker ?? null : null });
     }
 }
@@ -272,7 +279,7 @@ export function bindSummaryEditPrompt() {
             body = { id: signal.id, ticket, scope: hostScope(), floor: signal.floor, before: priorEditReview() };
         } else if (body?.id === signal.id) {
             const saved = body; body = undefined;
-            if (saved.ticket === ticket && saved.scope === hostScope()) schedule(saved.scope, saved.ticket, saved.floor, signal.allowUnarchived, saved.before);
+            if (saved.ticket === ticket && saved.scope === hostScope() && hasBodySummary(saved.floor)) schedule(saved.scope, saved.ticket, saved.floor, signal.allowUnarchived, saved.before);
         }
     }, { flush: 'sync' });
     const unwatchEdit = watch(summaryEditSignal, () => {

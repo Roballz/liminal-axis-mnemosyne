@@ -3,8 +3,8 @@ import * as Vue from 'vue';
 import { createRenderer, nextTick, ssrContextKey } from 'vue';
 import { readFileSync } from 'node:fs';
 import { parse, compileScript, compileTemplate } from 'vue/compiler-sfc';
-const mocks = vi.hoisted(() => ({ inspect: vi.fn(), locate: vi.fn(), close: vi.fn(), toast: vi.fn() }));
-vi.mock('@/mnemosyne/bridge', async () => ({ readReplyBlockers: mocks.inspect, locateReplyBlocker: mocks.locate,
+const mocks = vi.hoisted(() => ({ preview: vi.fn(), inspect: vi.fn(), locate: vi.fn(), close: vi.fn(), toast: vi.fn() }));
+vi.mock('@/mnemosyne/bridge', async () => ({ previewBlockedReply: mocks.preview, readReplyBlockers: mocks.inspect, locateReplyBlocker: mocks.locate,
     replyDiagnosticEpoch: (await import('vue')).ref(0) }));
 vi.mock('@/state/ui', () => ({ closeBook: mocks.close }));
 vi.mock('@/st/toast', () => ({ toast: mocks.toast }));
@@ -24,7 +24,7 @@ const button = (root: Node, label: string) => nodes(root).find(n => n.type === '
 const apps: ReturnType<typeof renderer.createApp>[] = [];
 function mount(props: Record<string, unknown> = {}) { const root = make('root'), app = renderer.createApp(Panel, { initial: issue(4), ...props }); app.provide(ssrContextKey, {}); app.mount(root); apps.push(app); return root; }
 async function flush() { await nextTick(); await nextTick(); await nextTick(); }
-beforeEach(() => { mocks.inspect.mockReset(); mocks.locate.mockReset(); mocks.close.mockReset(); mocks.toast.mockReset(); replyDiagnosticEpoch.value = 0; });
+beforeEach(() => { mocks.preview.mockReset(); mocks.inspect.mockReset(); mocks.locate.mockReset(); mocks.close.mockReset(); mocks.toast.mockReset(); replyDiagnosticEpoch.value = 0; });
 afterEach(() => apps.splice(0).forEach(app => app.unmount()));
 
 test('shows first blocked floor and reason immediately without any diagnostic scan or acceptance control', () => {
@@ -75,4 +75,35 @@ test('navigation only reports a request; dismissing while it is pending prevents
     let release!: (value: string) => void; mocks.locate.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
     const pending = button(root, '定位原文').props.onClick(); apps.pop()!.unmount(); release('requested');
     await pending; await flush(); expect(mocks.close).not.toHaveBeenCalled(); expect(mocks.toast).not.toHaveBeenCalled();
+});
+
+
+test('archive review renders the exact swipe as plain text on demand and requires a second trusted action', async () => {
+    const recover = vi.fn(), confirm = vi.fn(), initial = { ...issue(9), swipe: 1, reason: 'changed' };
+    const text = '<tag>第一行</tag>\n第二行';
+    mocks.preview.mockReturnValue({ floor: 9, swipe: 1, text, confirm });
+    expect(button(mount({ initial }), '核对当前正文')).toBeUndefined();
+    const root = mount({ initial, allowReview: true, onRecover: recover });
+    expect(mocks.preview).not.toHaveBeenCalled();
+    button(root, '核对当前正文').props.onClick(); await flush();
+    expect(content(root)).toContain('#9 · swipe 2');
+    expect(content(nodes(root).find(n => n.type === 'pre')!)).toBe(text);
+    button(root, '确认正文并重试归档').props.onClick({ isTrusted: false });
+    expect(recover).not.toHaveBeenCalled();
+    button(root, '取消').props.onClick(); await flush();
+    expect(content(root)).not.toContain(text);
+    button(root, '核对当前正文').props.onClick(); await flush();
+    button(root, '确认正文并重试归档').props.onClick({ isTrusted: true });
+    expect(recover).toHaveBeenCalledOnce();
+    await recover.mock.calls[0][0]();
+    expect(confirm).toHaveBeenCalledOnce();
+    const valid = confirm.mock.calls[0][0];
+    expect(valid()).toBe(true);
+    replyDiagnosticEpoch.value++; await flush();
+    expect(valid()).toBe(false); expect(content(root)).not.toContain(text);
+    expect(mocks.inspect).not.toHaveBeenCalled();
+});
+
+test.each(['streaming', 'uncreated', 'unknown', 'aborted', 'api_error'])('no archive shortcut for %s', reason => {
+    expect(button(mount({ allowReview: true, initial: { ...issue(4), reason } }), '核对当前正文')).toBeUndefined();
 });

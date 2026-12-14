@@ -50,13 +50,14 @@ export const replyBlockerText: Record<ReplyBlockerReason, string> = {
 };
 /** Temporary, body-free UI evidence. It never grants archival or edit authority. */
 export interface ReplyBlocker { floor: number; swipe: number; reason: ReplyBlockerReason; current: () => boolean }
+export const reviewableReply = (item: ReplyBlocker) => item.reason === 'changed' || item.reason === 'pending';
 export interface ReplyBlockerCursor { offset: number; candidateFloor: number; current: () => boolean }
 export interface ReplyBlockerPage {
     items: ReplyBlocker[]; examined: number; total: number; next?: ReplyBlockerCursor; current: () => boolean;
 }
 export class ReplyFinalityError extends Error {
     constructor(readonly blocker?: ReplyBlocker) {
-        super(blocker ? `楼层 #${blocker.floor}（swipe ${blocker.swipe + 1}）：${replyBlockerText[blocker.reason]}。${reason}` : reason);
+        super(blocker ? `楼层 #${blocker.floor}（swipe ${blocker.swipe + 1}）：${replyBlockerText[blocker.reason]}。${reviewableReply(blocker) ? '暂不归档，请在档案页核对当前正文' : reason}` : reason);
         this.name = 'ReplyFinalityError';
     }
 }
@@ -66,7 +67,7 @@ export class ReplyFinality {
     private epoch = Date.now();
     private run?: Run;
     private edit?: { scope: string; chat: ReplyMessage[]; floor: number; message: ReplyMessage; swipe: number; expires: number; expectedText: string; text?: string };
-    private writes = new Set<Promise<void>>();
+    private writes = new Set<Promise<unknown>>();
     private editSerial = 0;
     private verified = new WeakMap<ReplyMessage, VerifiedReply>();
     private verifiedHost?: Pick<ReplyHost, 'scope' | 'chat'>;
@@ -106,19 +107,22 @@ export class ReplyFinality {
     private uncreatedSwipe(m: ReplyMessage) {
         return Array.isArray(m.swipes) && swipe(m) >= m.swipes.length;
     }
-    private async stamp(m: ReplyMessage, floor: number, state: State, run?: Run, quiet = false, current = () => true) {
+    private publish(m: ReplyMessage, receipt: Receipt) {
         this.verified.delete(m);
-        const { scope, chat } = this.host(), text = m.mes, page = swipe(m), epoch = run?.epoch ?? (quiet ? (m.extra?.[REPLY_FINALITY_KEY] as Receipt)?.epoch : undefined) ?? ++this.epoch;
-        const receipt: Receipt = { version: 1, epoch, scope, floor, swipe: page, hash: '', state };
         m.extra ??= {};
         m.extra[REPLY_FINALITY_KEY] = receipt;
         // TT restores extra from swipe_info when selecting a page. Mirror only our receipt.
-        const info = m.swipe_info?.[page];
+        const info = m.swipe_info?.[receipt.swipe];
         if (info) { info.extra ??= {}; info.extra[REPLY_FINALITY_KEY] = receipt; }
+    }
+    private async stamp(m: ReplyMessage, floor: number, state: State, run?: Run, quiet = false) {
+        const { scope, chat } = this.host(), text = m.mes, page = swipe(m), epoch = run?.epoch ?? (quiet ? (m.extra?.[REPLY_FINALITY_KEY] as Receipt)?.epoch : undefined) ?? ++this.epoch;
+        const receipt: Receipt = { version: 1, epoch, scope, floor, swipe: page, hash: '', state };
+        this.publish(m, receipt);
         if (!quiet) this.revision++;
         const hash = await fingerprint(text), now = this.host();
         if (scope !== now.scope || chat !== now.chat || now.chat[floor] !== m || m.mes !== text || swipe(m) !== page ||
-            m.extra[REPLY_FINALITY_KEY] !== receipt || (run && !this.current(run)) || !current()) return false;
+            m.extra?.[REPLY_FINALITY_KEY] !== receipt || (run && !this.current(run))) return false;
         receipt.hash = hash;
         if (!quiet) this.revision++;
         return true;
@@ -201,17 +205,41 @@ export class ReplyFinality {
         this.edit = m && assistant(m) ? { scope: h.scope, chat: h.chat, floor, message: m, swipe: swipe(m), expires: Date.now() + 15_000, expectedText } : undefined;
     }
     cancelEdit() { this.edit = undefined; this.editSerial++; }
+    // Unrelated taps cannot revoke a save TT has already acknowledged via EDITED.
+    cancelUnmatchedClick() { if (this.edit && this.edit.text === undefined) this.cancelEdit(); }
     editStarted(floor?: number) {
         const h = this.host(), intent = this.edit, m = typeof floor === 'number' ? h.chat[floor] : undefined;
-        if (!m || !intent || Date.now() > intent.expires || intent.scope !== h.scope || intent.chat !== h.chat ||
+        if (!intent) return;
+        if (intent.floor !== floor && (intent.text !== undefined || Date.now() <= intent.expires)) return false;
+        if (!m || Date.now() > intent.expires || intent.scope !== h.scope || intent.chat !== h.chat ||
             intent.floor !== floor || intent.message !== m || intent.swipe !== swipe(m) || intent.expectedText !== m.mes) { this.edit = undefined; return; }
         intent.text = m.mes;
     }
     async edited(floor?: number) {
-        const h = this.host(), m = typeof floor === 'number' ? h.chat[floor] : undefined;
         const intent = this.edit;
+        // Only the matching UPDATED may consume this click. Content preparation
+        // after EDITED can take longer than the click-to-EDITED deadline.
+        if (!intent || intent.floor !== floor || intent.text === undefined) return;
         this.edit = undefined;
-        if (!m || !intent || Date.now() > intent.expires || intent.scope !== h.scope || intent.chat !== h.chat || intent.floor !== floor || intent.message !== m || intent.swipe !== swipe(m) || intent.text !== m.mes) return;
+        const h = this.host(), m = h.chat[floor];
+        if (!m || intent.scope !== h.scope || intent.chat !== h.chat || intent.message !== m ||
+            intent.swipe !== swipe(m) || intent.text !== m.mes) return;
+        return this.track(this.accept(h, floor));
+    }
+    confirmReviewed(blocker: ReplyBlocker, text: string, current: () => boolean) {
+        const h = this.host(), m = h.chat[blocker.floor];
+        if (!current() || !blocker.current() || !m || this.edit || !text.trim() || text !== m.mes ||
+            blocker.swipe !== swipe(m) || !reviewableReply(blocker)) return;
+        return this.track(this.accept(h, blocker.floor, () => current() && blocker.current()));
+    }
+    private track<T>(write: Promise<T>) {
+        this.writes.add(write);
+        void write.then(() => this.writes.delete(write), () => this.writes.delete(write));
+        return write;
+    }
+    private async accept(h: ReplyHost, floor: number, current = () => true) {
+        const m = h.chat[floor];
+        if (!assistant(m) || this.uncreatedSwipe(m)) return;
         const run = this.current(), serial = this.editSerial;
         const terminal = (p: ReplyHost['processor']) => !!p &&
             (p.isFinished === true || p.isStopped === true || p.abortController?.signal?.aborted === true);
@@ -225,12 +253,17 @@ export class ReplyFinality {
             received.swipe === swipe(run.chat[run.floor]);
         // A terminal processor tied to this received body is sufficient for an
         // explicit save; processor=null and a missing END event alone are not.
-        if (run && !run.ended && !run.stopped && this.candidate(run) && !completedRun) return;
-        const current = () => this.editSerial === serial && this.run === run &&
-            this.host().processor === h.processor && !(h.processor && !terminal(h.processor)) &&
-            !(processor && !terminal(processor));
-        if (!await this.stamp(m, floor!, 'edited', undefined, false, current)) return;
-        if (run && this.current(run) && run.floor === floor) this.run = undefined;
+        if (run && !run.ended && !run.stopped && !completedRun && (run.floor === floor || this.candidate(run))) return;
+        // Do not expose an empty edited receipt to a concurrent render or archive.
+        // Until the exact text is verified, keep the original quarantine intact.
+        const sameTarget = this.targetCurrent(h, floor, true);
+        const hash = await fingerprint(m.mes), now = this.host();
+        if (serial !== this.editSerial || this.current() !== run || !sameTarget() || !current() ||
+            (now.processor && now.processor !== h.processor) ||
+            (h.processor && !terminal(h.processor)) || (processor && !terminal(processor))) return;
+        this.publish(m, { version: 1, epoch: ++this.epoch, scope: h.scope, floor, swipe: swipe(m), hash, state: 'edited' });
+        this.revision++;
+        if (run?.floor === floor) this.run = undefined;
         return true;
     }
     /** Only verified plugin-owned summary sidecar hooks may call this. */
@@ -245,8 +278,7 @@ export class ReplyFinality {
                 swipe(m) !== page || m.extra?.[REPLY_FINALITY_KEY] !== receipt || this.run !== run || this.revision !== revision) return;
             await this.stamp(m, floor, receipt.state, undefined, true);
         })();
-        this.writes.add(write);
-        void write.then(() => this.writes.delete(write), () => this.writes.delete(write));
+        this.track(write);
     }
     private targetCurrent(h: ReplyHost, floor: number, scoped = false) {
         const { scope, chat } = h, m = chat[floor], text = m.mes, page = swipe(m), role = assistant(m), uncreated = this.uncreatedSwipe(m);

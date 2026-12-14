@@ -378,7 +378,7 @@ async function copyKnowledge() {
       >
     </div>
     <p v-if="dailyState.error || error" class="mn-warning" role="alert">{{ error || dailyState.error }}</p>
-    <ReplyBlockerPanel v-if="dailyReplyBlocker" :initial="dailyReplyBlocker" :disabled="busy" />
+    <ReplyBlockerPanel v-if="dailyReplyBlocker" :initial="dailyReplyBlocker" :disabled="busy" allow-review @recover="run" />
     <p v-if="notice" role="status">{{ notice }}</p>
     <div class="mn-actions">
       <button :disabled="busy" @click="run(refresh)">{{ busy ? '处理中…' : '刷新 / 重试归档' }}</button

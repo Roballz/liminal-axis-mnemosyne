@@ -45,7 +45,7 @@ async function saveRewrite(text: string) {
     @cancel="result = null; prompt.error = ''" @confirm="saveRewrite"/>
   <ModalMask v-else-if="prompt.open" open top-layer @close="!prompt.busy && deferSummaryEdit()">
     <section class="mn-dialog mn-edit-prompt" role="dialog" aria-modal="true" aria-label="编辑后处理摘要" @keydown.esc="!prompt.busy && deferSummaryEdit()">
-      <header><h3>{{ prompt.followup ? '更新事件链概要' : prompt.draft ? '修订' + (prompt.draft.level ? '总结' : '摘要') : '编辑后处理摘要' }}</h3>
+      <header><h3>{{ prompt.followup ? '更新事件链概要' : prompt.draft ? '修订' + (prompt.draft.level ? '总结' : '摘要') : prompt.blocker ? '正文暂未归档' : '编辑后处理摘要' }}</h3>
         <p v-if="prompt.draft">{{ prompt.draft.label }}<span v-if="prompt.total > 1"> · {{ prompt.step }}/{{ prompt.total }}</span></p></header>
       <div class="mn-dialog-body">
         <template v-if="prompt.draft && !prompt.followup">
@@ -75,9 +75,9 @@ async function saveRewrite(text: string) {
         <p v-if="prompt.error" role="alert" class="mn-warning">{{ prompt.error }}</p>
       </div>
       <footer>
-        <template v-if="!prompt.followup">
-          <button class="mn-primary" :disabled="prompt.busy || engineState.running || !prompt.draft?.text.trim()" @click="resolveSummaryEdit('keep')">{{ prompt.hasNext ? '保存并继续' : '确认保存' }}</button>
-          <button v-if="prompt.draft" :disabled="prompt.busy || engineState.running" @click="resolveSummaryEdit('update')">{{ prompt.draft.level ? 'AI 生成总结' : 'AI 生成摘要' }}</button>
+        <template v-if="!prompt.followup && prompt.draft">
+          <button class="mn-primary" :disabled="prompt.busy || engineState.running || !prompt.draft.text.trim()" @click="resolveSummaryEdit('keep')">{{ prompt.hasNext ? '保存并继续' : '确认保存' }}</button>
+          <button :disabled="prompt.busy || engineState.running" @click="resolveSummaryEdit('update')">{{ prompt.draft.level ? 'AI 生成总结' : 'AI 生成摘要' }}</button>
         </template>
         <button :disabled="prompt.busy" @click="resolveSummaryEdit('later')">{{ prompt.followup ? '完成，保留现有概要' : '稍后处理' }}</button>
       </footer>

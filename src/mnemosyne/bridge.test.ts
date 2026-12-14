@@ -1704,7 +1704,8 @@ async function nativeEditFixture() {
     const type = (floor: number, text: string) => captureInput!({ isTrusted: true, target: {
         value: text, matches: () => true, closest: () => ({ getAttribute: () => String(floor) }),
     } } as unknown as Event);
-    return { emit, original, click, type, close };
+    const tap = () => captureClick!({ isTrusted: true, target: { closest: () => null } } as unknown as Event);
+    return { emit, original, click, type, tap, close };
 }
 
 test.each(['migrated', 'generated'] as const)('native edit keeps the edited floor and its link through approval and manual revision (%s)', async kind => {
@@ -1959,7 +1960,7 @@ test.each(['generation', 'swipe', 'defer'])('in-flight prompt preparation cannot
 });
 
 // Diagnosis only: an ignored earlier error, not the newest edited floor, owns the quarantine.
-test('historical API-error floor keeps native latest save gray; exact old-floor save retires superseded summary', async () => {
+test('historical API-error blocks archiving but editing a summary-free reply stays silent until the old floor is confirmed', async () => {
     const { emit, click, close } = await nativeEditFixture();
     try {
         const key = 'mnemosyne_reply_finality_v1', fullBody = '旧楼已完整输出的正文';
@@ -1981,9 +1982,8 @@ test('historical API-error floor keeps native latest save gray; exact old-floor 
         await new Promise(resolve => setTimeout(resolve, 250));
         expect((ctx.chat[3].extra![key] as any).state).toBe('edited');
         expect((ctx.chat[1].extra![key] as any).state).toBe('uncertain');
-        expect(summaryEditPrompt).toMatchObject({ open: true, count: 0 });
-        expect(summaryEditPrompt.error).toContain('暂不归档');
-        expect(summaryEditPrompt.blocker).toMatchObject({ floor: 1, reason: 'api_error' });
+        expect(summaryEditPrompt).toMatchObject({ open: false, count: 0, draft: null });
+        expect(dailyState.error).toContain('暂不归档');
         expect(bridge.dailyReplyBlocker.value).toMatchObject({ floor: 1, reason: 'api_error' });
         const before = JSON.stringify(ctx.chat), saves = vi.mocked(ctx.saveChat).mock.calls.length;
         const page = await bridge.readReplyBlockers();
@@ -2378,4 +2378,84 @@ test.each(['single', 'subtree'])('deleting summaries removes pending table resul
         expect(dailyState.tableError).toBe('');
         expect(await lib.all('custom_table_rows')).toEqual(before);
     } finally { flushLeavesNow(); }
+});
+
+
+async function completedTail(emit: Awaited<ReturnType<typeof nativeEditFixture>>['emit']) {
+    await emit('GENERATION_STARTED', 'normal');
+    const reply = Object.assign(message(false, '初稿'), { swipe_id: 0, swipes: ['初稿'], swipe_info: [{ extra: {} }] });
+    ctx.chat.push(message(true, '问题'), reply);
+    ctx.streamingProcessor = { messageId: 3, isFinished: true, isStopped: false };
+    await emit('GENERATION_ENDED'); await emit('MESSAGE_RECEIVED', 3); ctx.streamingProcessor = null;
+    await syncDaily();
+    return reply;
+}
+
+test('one native click survives unrelated updates, taps, slow rendering and duplicate UPDATED with one background archive', async () => {
+    const { emit, click, tap, close } = await nativeEditFixture();
+    try {
+        const reply = await completedTail(emit);
+        const save = vi.spyOn(canonical, 'synchronize'), read = vi.spyOn(bridge, 'syncedEditReview');
+        const { ReplyFinality } = await import('./reply-finality');
+        const checks = vi.spyOn(ReplyFinality.prototype, 'assertArchivable');
+        click(3, '修订'); reply.mes = reply.swipes[0] = '修订';
+        await emit('MESSAGE_EDITED', 3); tap();
+        await emit('MESSAGE_UPDATED', 1);
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 20_000);
+        await Promise.all([emit('MESSAGE_UPDATED', 3), emit('MESSAGE_UPDATED', 3)]);
+        clock.mockRestore();
+        expect(reply.extra!.mnemosyne_reply_finality_v1).toMatchObject({ state: 'edited', swipe: 0 });
+        expect(reply.swipe_info[0].extra).toMatchObject({ mnemosyne_reply_finality_v1: reply.extra!.mnemosyne_reply_finality_v1 });
+        await vi.waitFor(() => expect(dailyState.pending).toBe(false));
+        await serializeDailyActivation(async () => {});
+        expect(summaryEditPrompt.open).toBe(false);
+        expect(save).toHaveBeenCalledTimes(1); expect(read).not.toHaveBeenCalled();
+        expect(checks).toHaveBeenCalledTimes(2); // Ordinary publish checks before and after binding, no editor sync.
+        const view = await capture(lib, dailyState.branch);
+        expect(view.sources.get(view.refs[3].revision)?.content).toBe('修订');
+        expect(view.memories).toHaveLength(1);
+    } finally { close(); }
+});
+
+test('a transformed native save stays blocked without an empty prompt and can be reviewed exactly once after reopening', async () => {
+    const { emit, click, close } = await nativeEditFixture();
+    try {
+        const reply = await completedTail(emit);
+        click(3, '{{user}}'); reply.mes = reply.swipes[0] = '替换后的正文';
+        await emit('MESSAGE_EDITED', 3); await emit('MESSAGE_UPDATED', 3);
+        await vi.waitFor(() => expect(bridge.dailyReplyBlocker.value?.reason).toBe('changed'));
+        expect(summaryEditPrompt).toMatchObject({ open: false, draft: null });
+        ctx.chat = structuredClone(ctx.chat); await emit('CHAT_CHANGED');
+        await expect(syncDaily()).rejects.toThrow('暂不归档');
+        const save = vi.spyOn(canonical, 'synchronize');
+        vi.mocked(ctx.saveChat).mockClear();
+        const preview = bridge.previewBlockedReply(bridge.dailyReplyBlocker.value!);
+        expect(preview).toMatchObject({ floor: 3, swipe: 0, text: '替换后的正文' });
+        expect(ctx.saveChat).not.toHaveBeenCalled();
+        await preview.confirm(() => true);
+        expect(ctx.saveChat).toHaveBeenCalledTimes(1); expect(save).toHaveBeenCalledTimes(1);
+        expect(bridge.dailyReplyBlocker.value).toBeNull(); expect(dailyState.pending).toBe(false);
+        await expect(preview.confirm(() => true)).rejects.toThrow('重新核对');
+        const view = await capture(lib, dailyState.branch);
+        expect(view.sources.get(view.refs[3].revision)?.content).toBe(preview.text);
+        expect(view.memories).toHaveLength(1);
+        expect(await lib.all('reviews')).toEqual([]);
+    } finally { close(); }
+});
+
+test.each(['body', 'swipe', 'generation', 'closed', 'chat'])('review refuses a changed %s without writing a receipt', async change => {
+    const { emit, close } = await nativeEditFixture();
+    try {
+        const reply = await completedTail(emit);
+        reply.mes = '待核对甲';
+        await expect(syncDaily()).rejects.toThrow('暂不归档');
+        const preview = bridge.previewBlockedReply(bridge.dailyReplyBlocker.value!);
+        const original = structuredClone(reply.extra);
+        if (change === 'body') reply.mes = '待核对乙';
+        if (change === 'swipe') reply.swipe_id++;
+        if (change === 'generation') await emit('GENERATION_STARTED', 'regenerate');
+        if (change === 'chat') ctx.chat = structuredClone(ctx.chat);
+        await expect(preview.confirm(() => change !== 'closed')).rejects.toThrow('重新核对');
+        expect(reply.extra).toEqual(original);
+    } finally { close(); }
 });

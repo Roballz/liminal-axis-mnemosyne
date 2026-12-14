@@ -8,7 +8,7 @@ import { beginBodyEdit, settleBodyEdit, cancelBodyEdit } from './summary-edit-si
 import { sourceSyncBaseline } from './source-sync-guard';
 import { readUnchangedArchive } from './unchanged-archive';
 import { membershipProjection, syncGeneratedEventMemberships, type MembershipProjection } from './event-memberships';
-import { ReplyFinality, ReplyFinalityError, type ReplyBlocker, type ReplyBlockerCursor } from './reply-finality';
+import { ReplyFinality, ReplyFinalityError, reviewableReply, type ReplyBlocker, type ReplyBlockerCursor } from './reply-finality';
 import { toast } from '@/st/toast';
 import { archiveWasDeleted, allowArchiveCreation, commitArchiveDeletion, type ArchiveDeletionPlan } from './archive-deletion';
 import { normalizeTags, type SummaryTags, type EventHint } from '@/memory/contextTags';
@@ -139,6 +139,26 @@ export async function readReplyBlockers(cursor?: ReplyBlockerCursor) {
 export function locateReplyBlocker(blocker: ReplyBlocker) {
     const epoch = replyDiagnosticEpoch.value, binding = bindingEpoch;
     return locateReply(blocker.floor, () => installed && epoch === replyDiagnosticEpoch.value && binding === bindingEpoch && blocker.current());
+}
+// Explicit review is limited to the first live archive blocker. A diagnostic
+// page, floor number or earlier preview cannot authorize a replacement body.
+export function previewBlockedReply(blocker: ReplyBlocker) {
+    const ctx = getContext(), binding = bindingEpoch, epoch = replyDiagnosticEpoch.value;
+    const scope = hostScope(), activation = libraryActivationGeneration(), chat = ctx?.chat;
+    const bound = () => installed && binding === bindingEpoch && scope === hostScope() &&
+        getContext()?.chat === chat && activation === libraryActivationGeneration();
+    const fresh = () => bound() && epoch === replyDiagnosticEpoch.value && dailyReplyBlocker.value === blocker;
+    const message = chat?.[blocker.floor], text = message?.mes;
+    check(ctx && message && text && text.trim() && reviewableReply(blocker) && fresh() && blocker.current(),
+        '正文或归档状态已变化，请刷新后重新核对');
+    return { text, floor: blocker.floor, swipe: blocker.swipe, async confirm(open: () => boolean) {
+        const accepted = await replyFinality.confirmReviewed(blocker, text, () => fresh() && open());
+        check(accepted && bound(), '正文已变化或仍在生成，请待生成结束后重新核对');
+        // Persist the receipt through the ordinary host save, including cold reopens.
+        ctx.chatMetadata.mnemosyne_ids_pending = true;
+        invalidateDaily('已核对当前正文', true);
+        await syncDailyGuarded(bound);
+    } };
 }
 const MESSAGE_KEY = 'mnemosyne_message_v1';
 const BINDING_KEY = 'mnemosyne_binding_v1';
@@ -288,11 +308,14 @@ export function hiddenRoleRepairRefs(view: CapturedView): SourceRef[] {
     });
 }
 export function invalidateDaily(reason = '档案视图已更新', hostNotification = false) {
+    invalidateObserved(reason, hostNotification);
+}
+function invalidateObserved(reason: string, hostNotification: boolean, observedHost?: string) {
     if (!hostNotification) summaryPolicyEpoch++;
     promptHistory = null;
     const scope = hostScope();
     if (dailyState.scope !== scope) { recallGuardHost = undefined; tableConflicts.value = []; reason = '已切换聊天'; invalidateReplyDiagnostics(); }
-    scheduledHost = hostVersion();
+    scheduledHost = observedHost ?? hostVersion();
     injectionCache.value = hostNotification ? appendedProjection(scheduledHost) : null;
     parallelHost = null;
     if (dailyState.scope !== scope)
@@ -1030,7 +1053,7 @@ export function scheduleDaily() {
     if (!installed) return;
     // 派生重算和宿主事件只是通知；同一内容重复通知不应撤销正在等待的召回。
     const host = hostVersion();
-    if (host !== scheduledHost) invalidateDaily('当前聊天的正文或摘要已更新', true);
+    if (host !== scheduledHost) invalidateObserved('当前聊天的正文或摘要已更新', true, host);
     if (hostAlreadySynced(host)) return;
     // First notification sets the deadline. Repeated renders must not postpone
     // archiving indefinitely; syncDaily still captures/validates the latest body.
@@ -1187,7 +1210,7 @@ export function bindDaily() {
     const ctx = getContext();
     if (!ctx) return;
     let active = true, eventEpoch = 0;
-    let bodyEdit: { id: number; floor: number; chat: STMessage[]; message: STMessage; text: string; swipe: number; scope: string; epoch: number } | undefined;
+    let bodyEdit: { updating?: boolean; id: number; floor: number; chat: STMessage[]; message: STMessage; text: string; swipe: number; scope: string; epoch: number } | undefined;
     // TT can save an ordinary edit from the keyboard. Remember a trusted input in
     // its real editor, then match the saved reply and swipe on MESSAGE_EDITED.
     let typed: { editor: HTMLTextAreaElement; edit: NativeBodyEdit; message: STMessage } | undefined;
@@ -1231,8 +1254,15 @@ export function bindDaily() {
                 replyFinality.isStreamingFloor(args[0])) return result;
             if (key === 'STREAM_TOKEN_RECEIVED' && !result) return;
             if (key === 'STREAM_TOKEN_RECEIVED') invalidateReplyDiagnostics();
-            notify();
-            if (result) return result.then(() => { if (current()) notify(); }, (error) => {
+            // EDITED already invalidated this exact body. For its paired UPDATED,
+            // scan once after the digest, not again while it is still pending.
+            const paired = key === 'MESSAGE_UPDATED' && !!bodyEdit && args[0] === bodyEdit.floor &&
+                chat?.[bodyEdit.floor] === bodyEdit.message && bodyEdit.text === bodyEdit.message.mes &&
+                bodyEdit.swipe === (bodyEdit.message.swipe_id ?? 0);
+            if (!paired) notify();
+            if (result) return result.then(() => {
+                if (current() && (key !== 'MESSAGE_UPDATED' || paired || revision !== replyFinality.revision)) notify();
+            }, (error) => {
                 if (!current()) return;
                 invalidateDaily('回复状态无法确认');
                 dailyState.error = String(error);
@@ -1257,7 +1287,7 @@ export function bindDaily() {
     on('GENERATION_STOPPED', () => replyFinality.stop());
     on('GENERATION_ENDED', () => replyFinality.end());
     on('MESSAGE_EDITED', (floor) => {
-        replyFinality.editStarted(floor);
+        if (replyFinality.editStarted(floor) === false) return;
         const chat = getContext()?.chat, message = typeof floor === 'number' ? chat?.[floor] : undefined;
         if (typed && message === typed.message && typed.edit.chat === chat && typed.edit.floor === floor &&
             typed.edit.scope === hostScope() && typed.edit.swipe === (message.swipe_id ?? 0) &&
@@ -1275,8 +1305,10 @@ export function bindDaily() {
     // UPDATED must consume the trusted confirmation below; the event alone is not acceptance.
     on('MESSAGE_UPDATED', async (floor) => {
         const edit = bodyEdit;
+        if (!edit || edit.floor !== floor || edit.updating) return;
+        edit.updating = true;
         await replyFinality.edited(floor);
-        if (!active || !edit || bodyEdit !== edit || edit.floor !== floor || edit.epoch !== eventEpoch ||
+        if (!active || bodyEdit !== edit || edit.epoch !== eventEpoch ||
             getContext()?.chat !== edit.chat || hostScope() !== edit.scope || edit.chat[floor] !== edit.message ||
             edit.message.mes !== edit.text || (edit.message.swipe_id ?? 0) !== edit.swipe) return;
         bodyEdit = undefined;
@@ -1290,8 +1322,13 @@ export function bindDaily() {
     // Only a real click on its confirmation button authorizes a quarantined fragment.
     const confirmEdit = (event: Event) => {
         if (!event.isTrusted) return;
-        const button = ((event.composedPath?.()[0] ?? event.target) as Element | null)?.closest?.('.mes_edit_done');
-        if (!button) { replyFinality.cancelEdit(); return; }
+        const target = (event.composedPath?.()[0] ?? event.target) as Element | null;
+        const button = target?.closest?.('.mes_edit_done');
+        if (!button) {
+            if (target?.closest?.('.mes_edit_cancel, .mes_edit')) replyFinality.cancelEdit();
+            else replyFinality.cancelUnmatchedClick();
+            return;
+        }
         const element = button.closest('.mes'), id = element?.getAttribute('mesid');
         const editor = element?.querySelector<HTMLTextAreaElement>('.edit_textarea');
         if (id !== null && id !== undefined && /^\d+$/.test(id) && editor) {
@@ -1330,7 +1367,10 @@ export function bindDaily() {
         liveBodies.length = 0;
         recallGuardHost = undefined;
         unwatch();
-        if (typeof document !== 'undefined') document.removeEventListener('click', confirmEdit, true);
+        if (typeof document !== 'undefined') {
+            document.removeEventListener('click', confirmEdit, true);
+            document.removeEventListener('input', editorInput, true);
+        }
         if (timer !== undefined) clearTimeout(timer);
         timer = undefined;
         if (typeof window !== 'undefined') window.removeEventListener?.('pagehide', dispose);
