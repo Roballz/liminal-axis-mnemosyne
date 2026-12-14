@@ -13,6 +13,8 @@ import { applyNpcAffinity, cleanNpcAffinityLevel } from './npcRelations';
 import { memory, recomputeDerived, saveMemory, scheduleLeafFlush } from './store';
 import { readItemsTagText, writeItemLogTag, writeVarLogTag } from './timeTag';
 import { scheduleVectorIndex } from './vector';
+import { sameSourceSnapshot } from './source-snapshot';
+import { interruptRecallForSummary } from './vector/recall';
 import { invalidateRecallCache } from './vector/cache';
 import { createEmptyMemory } from './types';
 import type { BaibaiMemory, ItemDelta, ItemLogEntry, JsonValue, LeafExtra, LifeDetailAdd, LifeDetailUpdate, MemLifeDetail, MemNpc, MemPlan, MemScene, MemSummary, NpcAffinity, NpcDelta, NpcPresence, PlanResolveItem, PlanAdd, PlanUpdate, ProtagonistDelta, SceneDelta, SceneFocus, SceneOp, SceneReparent, StoredDelta, SummaryDelta, VarOp, VarTemplate, VarTier } from './types';
@@ -2215,6 +2217,7 @@ export function deleteLeafAt(index: number): boolean {
   if (!chat || !chat[index]?.extra?.bbs_leaf) return false;
   delete (chat[index].extra as Record<string, unknown>).bbs_leaf;
   delete chat[index].extra![TABLE_OUTPUT_KEY];
+  interruptRecallForSummary('删除');
   recomputeDerived();
   pruneBrokenComps();
   scheduleLeafFlush();
@@ -2245,6 +2248,7 @@ export function editLeafAt(index: number, text: string, timeStart: string, timeE
   else delete leaf.delta.time;
   chat[index].extra = { ...(chat[index].extra ?? {}), bbs_leaf: leaf };
   markManualSummaryEdit(chat[index]);
+  interruptRecallForSummary('编辑');
   notifySummaryEdit(index, { hostId: leaf.id, level: 0 });
   recomputeDerived();
   scheduleLeafFlush();
@@ -2262,6 +2266,7 @@ export function saveLeafCorrection(floor: number, id: string, text: string, tags
     markManualSummaryEdit(message);
   }
   if (tags) leaf.tags = normalizeTags(tags);
+  interruptRecallForSummary('编辑');
   recomputeDerived();
   scheduleLeafFlush();
   invalidateRecallCache();
@@ -2280,10 +2285,16 @@ export function editLeafTagsBatch(edits: { index: number; expectedId: string; ta
   if (!chat || !edits.length) return false;
   const changes = edits.map(e => ({ ...e, leaf: getLeaf(chat[e.index]) }));
   if (changes.some(e => !e.leaf || e.leaf.id !== e.expectedId || !leafValid(chat[e.index]))) return false;
+  let changed = false;
   for (const { index, leaf, tags } of changes) {
-    leaf!.tags = normalizeTags(tags);
+    const normalized = normalizeTags(tags);
+    if (sameSourceSnapshot(leaf!.tags, normalized)) continue;
+    changed = true;
+    leaf!.tags = normalized;
     chat[index].extra = { ...chat[index].extra, bbs_leaf: leaf! };
   }
+  if (!changed) return true;
+  interruptRecallForSummary(edits.length > 1 ? '批量写入' : '编辑');
   recomputeDerived();
   scheduleLeafFlush();
   invalidateRecallCache();
@@ -2322,6 +2333,7 @@ export function editLeafFull(
   const before = chat[index].mes;
   rewriteFloorTags(chat, index, delta);
   markManualSummaryEdit(chat[index], { floor: index, before });
+  interruptRecallForSummary('编辑');
   notifySummaryEdit(index, { hostId: leaf.id, level: 0 });
   recomputeDerived();
   scheduleLeafFlush();
@@ -2395,6 +2407,7 @@ export function editSummary(id: string, text: string, notify = true): boolean {
   comp.text = text.trim();
   comp.createdAt = Math.max(Date.now(), (comp.createdAt ?? 0) + 1);
   saveMemory();
+  interruptRecallForSummary('编辑');
   if (notify) notifySummaryEdit(undefined, { hostId: comp.id, level: comp.level });
   return true;
 }
@@ -2414,6 +2427,7 @@ export function deleteSummary(id: string): boolean {
     if (p.childIds.includes(id)) p.childIds = p.childIds.filter(c => c !== id);
   }
   memory.summaries.splice(idx, 1);
+  interruptRecallForSummary('删除');
   saveMemory();
   return true;
 }
@@ -2484,6 +2498,7 @@ export function deleteSummarySubtrees(rootIds: string[]): DeleteSummarySubtreesR
   pruneBrokenComps();
   const summaries = summariesBefore - memory.summaries.length;
 
+  if (leaves || summaries) interruptRecallForSummary('删除');
   if (summaries > 0) saveMemory();
   if (leaves > 0) scheduleLeafFlush();
   if (leaves > 0) invalidateRecallCache(); // 叶子被删 → 失效召回缓存

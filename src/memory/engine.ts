@@ -24,7 +24,7 @@ import { memory, recomputeDerived, scheduleLeafFlush, saveMemory } from './store
 import type { LeafExtra, SummaryDelta } from './types';
 import { scheduleVectorIndex } from './vector';
 import { invalidateRecallCache } from './vector/cache';
-import { clearRecallInjection } from './vector/recall';
+import { clearRecallInjection, deferRecallHiding, interruptRecallForSummary, recordVisibleSummary } from './vector/recall';
 import { reactive, watch } from 'vue';
 import { collectAutoSummaryRoots, selectAutoSummaryBatch, type AutoSummaryLeaf, type AutoSummaryRoot } from './auto-resummary';
 
@@ -87,7 +87,7 @@ let busy = false;
 // 无在飞摘要时为 null。在 runSummary 头尾维护。
 let currentRun: Promise<void> | null = null;
 let currentAutoSettlement: Promise<void> | null = null;
-/** 自动摘要的完整收尾，包含窗口隐藏；召回需在它之后取稳定档案。 */
+/** 自动摘要的收尾信号。若与召回并行，窗口同步由召回结束时执行。 */
 export function currentAutoSummaryPromise(): Promise<void> | null {
   return currentAutoSettlement;
 }
@@ -664,6 +664,7 @@ export async function handleGenerationIntercept(
 
 /** 摘要后的统一收尾：按自动隐藏开关同步滑动隐藏，并刷新注入。 */
 async function afterSummaryHideAndInject(chat: STMessage[]): Promise<void> {
+  if (apiSettings.autoHideEnabled && deferRecallHiding(chat, () => syncWindowHiddenState(chat))) return;
   await syncWindowHiddenState(chat);
   refreshInjection();
 }
@@ -893,7 +894,9 @@ async function syncWindowHiddenState(chat: STMessage[]): Promise<void> {
   const covered = coveredSet(chat);
   const imported = importedHistoryRanges();
   const ctx = getContext();
-  if (!ctx) return;
+  if (!ctx || ctx.chat !== chat) return;
+  const scope = hostScope();
+  const current = () => apiSettings.autoHideEnabled && getContext()?.chat === chat && hostScope() === scope;
 
   const toHide: number[] = [];
   const toUnhide: number[] = [];
@@ -914,7 +917,7 @@ async function syncWindowHiddenState(chat: STMessage[]): Promise<void> {
   const exec = ctx.executeSlashCommandsWithOptions;
   if (typeof exec === 'function') {
     for (const [start, end] of coalesceRanges(toUnhide)) {
-      if (!apiSettings.autoHideEnabled) return;
+      if (!current()) return;
       const arg = start === end ? `${start}` : `${start}-${end}`;
       try {
         for (let i = start; i <= end; i++) {
@@ -940,7 +943,7 @@ async function syncWindowHiddenState(chat: STMessage[]): Promise<void> {
     }
 
     for (const [start, end] of coalesceRanges(toHide)) {
-      if (!apiSettings.autoHideEnabled) return;
+      if (!current()) return;
       const arg = start === end ? `${start}` : `${start}-${end}`;
       try {
         // 预写私有标记 + 内存态,防止 /hide 异步期间的竞态 saveChat 覆盖
@@ -971,7 +974,7 @@ async function syncWindowHiddenState(chat: STMessage[]): Promise<void> {
     }
     try {
       await ctx.saveChat();
-      await ctx.reloadCurrentChat();
+      if (current()) await ctx.reloadCurrentChat();
     } catch {
       /* 刷新失败不致命 */
     }
@@ -1381,8 +1384,11 @@ async function summarizeFloorWork(
     applyLeafForFloor(chat, aiFloor, delta, stateBefore, options.replaceLeaf, events);
     attachSummaryEvidence(chat, aiFloor, evidence, targets);
     attachTableResult(chat, aiFloor, tablePlan);
-    commitVisibleSummary();
+    const visible = commitVisibleSummary();
     const saved = getLeaf(chat[aiFloor])!;
+    if (visible) recordVisibleSummary(saved.id);
+    else if (options.replaceLeaf) interruptRecallForSummary('重新生成');
+    else if (options.signal) interruptRecallForSummary('批量写入');
     engineState.lastPlanWrite = { scope: hostScope(), floor: aiFloor, leafId: saved.id,
       text: describePlanWrite(delta.plans, saved.delta.plans) };
     engineState.lastRunAt = Date.now();
@@ -1596,6 +1602,7 @@ async function summarizeBatchWork(
     });
 
     attachTableResult(chat, block.at(-1)!, tablePlan);
+    interruptRecallForSummary('批量写入');
     engineState.lastRunAt = Date.now();
     recomputeDerived();
     refreshInjection();
@@ -2303,6 +2310,7 @@ export async function regenerateHigherSummary(hostId: string): Promise<void> {
       responseGuard();
       assertSummaryEvidence(fresh);
       target.text=result;target.createdAt=Date.now();saveMemory();recomputeDerived();
+      interruptRecallForSummary('重新生成');
       await syncDaily();refreshInjection();
     }, responseGuard, { preview, reviewFailures: true });
   } finally {busy=false;engineState.running=false;}

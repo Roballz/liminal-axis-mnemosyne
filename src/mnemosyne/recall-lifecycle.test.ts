@@ -4,7 +4,8 @@ import { nextTick } from 'vue';
 import { prepareGeneration } from '@/memory/generation';
 import * as recallScope from '@/memory/vector/scope';
 import { refreshInjection } from '@/memory/inject';
-import { editEvent } from './events';
+import { deleteLeafAt, editLeafAt, editLeafTags } from '@/memory/apply';
+import { eventView, editEvent } from './events';
 import * as api from '@/api/settings';
 import * as client from '@/api/client';
 import * as host from '@/st/context';
@@ -22,6 +23,7 @@ import { recallDebug } from '@/memory/vector/debug';
 import { RECALL_CACHE_STORAGE_KEY } from '@/memory/vector/cache';
 import { settings as dailySettings } from './jobs';
 import { Library, activateLibrary, freshLibraryName } from './db';
+import * as bridge from './bridge';
 import { bindDaily, syncDaily, scheduleDaily, canonicalLeaves, dailyState, hostVersion, recallHostVersion, invalidateDaily } from './bridge';
 
 const original = JSON.parse(JSON.stringify(api.apiSettings));
@@ -133,6 +135,175 @@ test.each([false, true])('连续两轮：可见近期补摘与重排并行（自
   expect(injected()).not.toContain('第一轮新摘要');
   expect(injected()).not.toContain('第一轮新回复');
   expectBaseInjection();
+});
+
+function watchWarnings() {
+  const warning = vi.fn();
+  vi.stubGlobal('window', { ...window, toastr: { warning } });
+  return warning;
+}
+
+async function holdRerank() {
+  const rank = deferred<embed.RerankResult[]>();
+  vi.mocked(embed.rerankDocuments).mockReturnValueOnce(rank.promise);
+  const recall = runVectorRecall();
+  await vi.waitFor(() => expect(recallDebug.status).toBe('进行中…重排'));
+  return { recall, finish: () => rank.resolve([{ index: 0, score: .99 }]) };
+}
+
+// #1 已隐藏，#3 即将移出窗口，#5 是刚刚收到的 AI 回复。
+async function movingWindow(keepRecent = 1) {
+  vi.mocked(engine.resolveKeepStart).mockRestore();
+  Object.assign(api.apiSettings, { keepRecent, autoHideEnabled: true });
+  const previous = message(false, '即将移出的旧回复');
+  previous.extra = { bbs_leaf: { id: 'previous', text: '即将移出的摘要', createdAt: 2, v: 1, delta: {} } };
+  ctx.chat.push(previous, message(true, '本轮问题'));
+  ctx.executeSlashCommandsWithOptions = vi.fn(async (command: string) => {
+    const [a, b] = command.split(' ')[1].split('-').map(Number);
+    for (let i = a; i <= (b ?? a); i++) ctx.chat[i].is_system = true;
+  });
+  return startSecondSummary();
+}
+
+test.each(['Query', '重排'] as const)('%s 期间首次补摘，待召回结束只同步一次隐藏窗口', async stage => {
+  const warning = watchWarnings();
+  const { pending, summary } = await movingWindow();
+  const gate = deferred<void>();
+  if (stage === 'Query') vi.mocked(rewrite.rewriteQuery).mockImplementationOnce(async () => {
+    await gate.promise; return { intent: '回忆', queries: ['旧剧情'] };
+  });
+  else vi.mocked(embed.rerankDocuments).mockImplementationOnce(async () => {
+    await gate.promise; return [{ index: 0, score: .99 }];
+  });
+  const recall = prepareGeneration(vi.fn(), 'normal');
+  await vi.waitFor(() => expect(recallDebug.status).toContain('进行中…' + stage));
+  pending.resolve(summaryResult); await summary; await nextTick();
+  expect(ctx.chat[5].extra?.bbs_leaf?.text).toBe('第一轮新摘要');
+  expect(ctx.chat[3].is_system).toBe(false);
+  await engine.syncHiddenNow();
+  expect(ctx.executeSlashCommandsWithOptions).not.toHaveBeenCalled();
+  gate.resolve(); await recall;
+  expect(recallDebug.status).toBe('召回完成');
+  expect(injected()).toContain('旧剧情');
+  expect(injected()).not.toContain('即将移出');
+  expect(ctx.chat[3].is_system).toBe(true);
+  expect(ctx.executeSlashCommandsWithOptions).toHaveBeenCalledOnce();
+  expect(embed.rerankDocuments).toHaveBeenCalledOnce();
+  expect(rewrite.rewriteQuery).toHaveBeenCalledOnce();
+  expect(warning).not.toHaveBeenCalled();
+});
+
+test('保留数为零时同时追加事件和移出窗口，复用新归档且本轮只注入旧事件', async () => {
+  const warning = watchWarnings();
+  const id = (await lib.all('event_chains'))[0].id;
+  const { pending, summary } = await movingWindow(0);
+  const { recall, finish } = await holdRerank();
+  pending.resolve(JSON.stringify({ summary: '刚加入的进展', tags: { eventIds: [id] } }));
+  await summary; await nextTick(); await syncDaily();
+  const sync = vi.spyOn(bridge, 'syncDaily');
+  finish(); await recall;
+  expect(sync).not.toHaveBeenCalled();
+  expect(recallDebug.status).toBe('召回完成');
+  expect(injected()).toContain('位置 1/1');
+  expect(injected()).not.toContain('刚加入的进展');
+  expect(ctx.chat[5].is_system).toBe(true);
+  expect(ctx.executeSlashCommandsWithOptions).toHaveBeenCalledOnce();
+  expect(warning).not.toHaveBeenCalled();
+});
+
+test.each(['失败', '切聊天'] as const)('召回%s后只在原聊天执行待处理的隐藏', async mode => {
+  const warning = watchWarnings();
+  const { pending, summary } = await movingWindow();
+  const gate = deferred<Float32Array[]>();
+  vi.mocked(embed.embedTexts).mockReturnValueOnce(gate.promise);
+  const recall = runVectorRecall();
+  await vi.waitFor(() => expect(embed.embedTexts).toHaveBeenCalledOnce());
+  pending.resolve(summaryResult); await summary;
+  expect(ctx.executeSlashCommandsWithOptions).not.toHaveBeenCalled();
+  if (mode === '切聊天') { chatId = 'other'; scheduleDaily(); }
+  gate.resolve([]); await recall;
+  expect(ctx.executeSlashCommandsWithOptions).toHaveBeenCalledTimes(mode === '切聊天' ? 0 : 1);
+  expect(warning).not.toHaveBeenCalled();
+});
+
+test.each(['正常', '改标题', '手动移除'] as const)('可见摘要自动加入相关事件后，旧事件%s', async mode => {
+  const warning = watchWarnings();
+  const id = (await lib.all('event_chains'))[0].id;
+  const { pending, summary } = await startSecondSummary();
+  const { recall, finish } = await holdRerank();
+  pending.resolve(JSON.stringify({ summary: '新楼不应进入本轮召回', tags: { eventIds: [id] } }));
+  await summary; await nextTick();
+  const view = await syncDaily();
+  const card = (await eventView(lib, view)).cards[0];
+  expect(card.members).toHaveLength(2);
+  if (mode === '改标题') await editEvent(lib, view, id, { ...card.meta, title: '修改过的事件' });
+  if (mode === '手动移除') await editEvent(lib, view, id, card.meta,
+    { memory: card.members[1].memory, active: false, kind: 'progress' });
+  finish(); await recall;
+  if (mode === '正常') {
+    expect(recallDebug.status).toBe('召回完成');
+    expect(injected()).toContain('旧剧情');
+    expect(injected()).toContain('持续约定');
+    expect(injected()).toContain('位置 1/1');
+    expect(injected()).not.toContain('新楼不应进入本轮召回');
+    expect(rewrite.rewriteQuery).toHaveBeenCalledOnce();
+    expect(embed.rerankDocuments).toHaveBeenCalledOnce();
+  } else {
+    expect(recallDebug.detail).toContain('相关事件已改变');
+    expect(injected()).toBe('');
+  }
+  expect(warning).not.toHaveBeenCalled();
+});
+
+test.each(['重新生成', '编辑', '删除', '批量'] as const)('%s摘要打断重排，只发一次 TT 顶部警告', async action => {
+  const warning = watchWarnings();
+  if (action === '批量') {
+    ctx.chat.push(message(false, '未摘一'), message(true, '提问二'), message(false, '未摘二'), message(true, '提问三'));
+    scheduleDaily(); await syncDaily();
+  }
+  const { recall, finish } = await holdRerank();
+  expect(deleteLeafAt(20)).toBe(false);
+  expect(warning).not.toHaveBeenCalled();
+  if (action === '重新生成') {
+    vi.spyOn(client, 'requestViaMainApi').mockResolvedValue(summaryResult);
+    expect(await engine.regenerateFloor(1)).toBe(true);
+  } else if (action === '批量') {
+    vi.spyOn(client, 'requestViaMainApi').mockResolvedValue(JSON.stringify({ floors: [{ summary: '第一条' }, { summary: '第二条' }] }));
+    expect((await engine.batchBackfill()).done).toBe(2);
+  } else if (action === '编辑') expect(editLeafAt(1, '更正摘要', '', '')).toBe(true);
+  else expect(deleteLeafAt(1)).toBe(true);
+  await nextTick(); finish(); await recall;
+  expect(warning).toHaveBeenCalledOnce();
+  expect(warning.mock.calls[0][0]).toContain(action);
+  expect(warning.mock.calls[0][0]).toContain('召回');
+  expect(recallDebug.status).toBe('召回失败：已取消');
+  expect(recallDebug.detail).toContain('阶段：重排');
+  expect(injected()).toBe('');
+  scheduleDaily(); await nextTick();
+  expect(warning).toHaveBeenCalledOnce();
+});
+
+test('保存相同标签不打断召回，重摘请求在召回结束后才写入也不误报', async () => {
+  const warning = watchWarnings();
+  const tags = { version: 1 as const, planIds: [], eventIds: [], participants: ['甲'] };
+  editLeafTags(1, 'old-leaf', tags); await nextTick(); await syncDaily();
+  const { recall, finish } = await holdRerank();
+  editLeafTags(1, 'old-leaf', tags);
+  const pending = deferred<string>();
+  const sender = vi.spyOn(client, 'requestViaMainApi').mockReturnValueOnce(pending.promise);
+  const regen = engine.regenerateFloor(1);
+  await vi.waitFor(() => expect(sender).toHaveBeenCalledOnce());
+  finish(); await recall;
+  expect(recallDebug.status).toBe('召回完成');
+  pending.resolve(summaryResult); expect(await regen).toBe(true);
+  expect(warning).not.toHaveBeenCalled();
+});
+
+test('召回完成后再编辑、删除摘要不报中断', async () => {
+  const warning = watchWarnings();
+  await runVectorRecall();
+  editLeafAt(1, '已修订', '', ''); deleteLeafAt(1); await nextTick();
+  expect(warning).not.toHaveBeenCalled();
 });
 
 test('召回先完成时，不等后台补摘；补摘及归档随后完成也保留三处注入', async () => {

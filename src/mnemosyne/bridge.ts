@@ -26,7 +26,7 @@ import { chatRenderBatch } from '@/st/render-batch';
 import { derivedMeta, memory } from '@/memory/store';
 import { getLeaf, leafValid } from '@/memory/apply';
 import { apiSettings } from '@/api/settings';
-import { resolveKeepStart } from '@/memory/engine';
+import { isAiFloor, resolveKeepStart } from '@/memory/engine';
 import { clearRecallInjection } from '@/memory/vector/recall';
 import { refreshInjection } from '@/memory/inject';
 import { activeLibrary, libraryActivationGeneration, libraryWriteStamp, ACTIVE_KEY } from './db';
@@ -241,10 +241,13 @@ function readableProjection(): InjectionProjection | null {
     return projection.host === hostVersion() ? projection : null;
 }
 /** 在已校验来源之后、同步落叶之前调用；返回的提交器不得跨 await 使用。 */
-export function beginVisibleSummaryCommit(floor: number): () => void {
+export function beginVisibleSummaryCommit(floor: number): () => true | void {
     const ctx = getContext(), message = ctx?.chat[floor], projection = readableProjection();
     if (!installed || !ctx || !message || !projection || getLeaf(message) || message.is_system ||
-        message.extra?.bbs_omit || (apiSettings.autoHideEnabled && floor < resolveKeepStart(ctx.chat))) return () => {};
+        message.extra?.bbs_omit) return () => {};
+    // 保留数为 0 时，末条可见回复也是首次补摘，窗口隐藏会等召回完成。
+    if (apiSettings.autoHideEnabled && (apiSettings.keepRecent > 0
+        ? floor < resolveKeepStart(ctx.chat) : ctx.chat.findLastIndex(isAiFloor) !== floor)) return () => {};
     const ref = projection.view.refs[floor];
     // 既有记忆若实际依赖此楼，仍走完整失效；不把“可见”当成跳过来源校验的理由。
     if (!ref || projection.view.memories.some(m => m.anchor === ref.message ||
@@ -265,6 +268,7 @@ export function beginVisibleSummaryCommit(floor: number): () => void {
         scheduledHost = after;
         dailyState.generation++;
         dailyState.pending = true;
+        return true;
     };
 }
 
@@ -499,6 +503,13 @@ async function projectEvents(lib: Awaited<ReturnType<typeof activeLibrary>>, vie
 export function syncedEventProjection(lib: Awaited<ReturnType<typeof activeLibrary>>, view: CapturedView, _beforeRevision?: number): EventView | null {
     return cache?.view === view && cache.changeVersion === lib.changes.version &&
         cache.library === lib.db.name && readableProjection() === cache ? cache.eventProjection : null;
+}
+// 补摘已完成归档时，复用同一分支刚发布的材料。调用端仍须核对档案当前版本。
+export function newerRecallProjection(lib: Awaited<ReturnType<typeof activeLibrary>>, prior: CapturedView) {
+    const view = cache?.view;
+    if (!view || view.branch.id !== prior.branch.id || view.branch.epoch <= prior.branch.epoch) return null;
+    const events = syncedEventProjection(lib, view);
+    return events && { view, events };
 }
 export function persistentEventText(): string {
     return readableProjection()?.eventText ?? '';

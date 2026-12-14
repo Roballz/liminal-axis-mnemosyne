@@ -3,7 +3,9 @@ import { prioritizeRrf } from './contextRecall';
 import { abortable } from './abort';
 import type { SummaryTags } from '../contextTags';
 import { memory } from '../store';
-import { dailyInstalled, syncDaily, canonicalLeaves, recallHostVersion, syncedEventProjection } from '@/mnemosyne/bridge';
+import { sameSourceSnapshot } from '../source-snapshot';
+import { toast } from '@/st/toast';
+import { dailyInstalled, hostScope, syncDaily, canonicalLeaves, recallHostVersion, syncedEventProjection, newerRecallProjection } from '@/mnemosyne/bridge';
 import { activeLibrary } from '@/mnemosyne/db';
 import { current } from '@/mnemosyne/canonical';
 import { fingerprint as digest } from '@/mnemosyne/model';
@@ -220,7 +222,16 @@ function buildRecallCacheKey(chat: STMessage[], cfg: typeof apiSettings.vector.r
   return `${chatId}|${userIdx}|${fnv1a(userText)}|${fnv1a(aiText)}|${recallParamFingerprint(cfg)}`;
 }
 
-let activeRecall: { key: string; controller: AbortController; promise: Promise<void> } | null = null;
+interface ActiveRecall {
+  key: string;
+  controller: AbortController;
+  promise: Promise<void>;
+  chat: STMessage[];
+  scope: string;
+  visibleSummaries: Set<string>;
+  hideAfterRecall?: () => Promise<void>;
+}
+let activeRecall: ActiveRecall | null = null;
 let recallEpoch = 0;
 
 function cancelActiveRecall(reason: string): void {
@@ -234,6 +245,51 @@ function cancelActiveRecall(reason: string): void {
   const stage = recallDebug.status.startsWith('进行中…') ? recallDebug.status.slice('进行中…'.length) : '';
   recallDebug.detail = `${reason}${stage ? `（阶段：${stage}）` : ''}`;
   setRecallStatus('召回失败：已取消');
+}
+
+// 只在写入成功后报告。先释放本轮，随后到达的派生通知和同一批的后续楼层不会重复提示。
+export function interruptRecallForSummary(action: '重新生成' | '编辑' | '删除' | '批量写入'): void {
+  const run = activeRecall;
+  if (!run || run.controller.signal.aborted || !recallDebug.status.startsWith('进行中') ||
+      getContext()?.chat !== run.chat || hostScope() !== run.scope) return;
+  const reason = `因${action}摘要，本次记忆召回已中断`;
+  cancelActiveRecall(reason);
+  toast(reason, 'warning');
+}
+
+/** 只保留一次窗口同步意图，执行时再按当前聊天计算范围。摘要写入不等待召回。 */
+export function deferRecallHiding(chat: STMessage[], hide: () => Promise<void>): boolean {
+  if (!activeRecall || activeRecall.chat !== chat || activeRecall.scope !== hostScope()) return false;
+  activeRecall.hideAfterRecall = hide;
+  return true;
+}
+
+/** 只登记引擎已核对的首次可见补摘，不能把旧摘要加入事件的操作当成新增。 */
+export function recordVisibleSummary(id: string) {
+  activeRecall?.visibleSummaries.add(id);
+}
+
+/** 自动关联会复制事件元数据、写入新版本。只扣除本轮新增的有效 AI 链接，
+ * 逐项核对旧成员、旧材料、事件正文、手动解除记录和审核状态。 */
+function sameRecallEvents(before: EventCard[], after: EventCard[], visible: Set<string>) {
+  return before.length === after.length && before.every((prior, i) => {
+    const next = after[i];
+    if (prior === next) return true;
+    if (next.members.length <= prior.members.length || !visible.size)
+      return sameSourceSnapshot(next, prior);
+    if (next.chain.id !== prior.chain.id || next.blocked || next.needsReview ||
+        next.meta.epoch <= prior.meta.epoch || !next.memberDetails) return false;
+    const added = new Set(next.memberDetails.filter(m => m.level === 0 && visible.has(m.hostId) &&
+      m.tags?.eventIds.includes(next.chain.id)).map(m => m.id));
+    if (added.size !== next.members.length - prior.members.length ||
+        !next.members.some(m => added.has(m.memory) && m.epoch === next.meta.epoch &&
+          m.snapshot === next.meta.snapshot && m.cutoff === next.meta.cutoff)) return false;
+    const members = next.members.filter(m => !(added.has(m.memory) && m.origin === 'ai' &&
+      m.active && !m.locked && m.kind === 'progress' && m.epoch > prior.meta.epoch && m.epoch <= next.meta.epoch));
+    const { id, created, epoch, snapshot, cutoff } = prior.meta;
+    return sameSourceSnapshot({ ...next, meta: { ...next.meta, id, created, epoch, snapshot, cutoff },
+      members, memberDetails: next.memberDetails.filter(m => !added.has(m.id)) }, prior);
+  });
 }
 
 /** 召回是否在当前聊天生效。 */
@@ -281,7 +337,8 @@ export async function runVectorRecall(signal?: AbortSignal, archive?: RecallArch
     apiSettings.keepRecent, apiSettings.autoHideEnabled, apiSettings.customStripTags, apiSettings.bodyStartTag, apiSettings.bodyEndTag]);
   if (activeRecall?.key === key && !activeRecall.controller.signal.aborted) return activeRecall.promise;
   cancelActiveRecall('已开始新一轮召回，旧任务已取消');
-  const run = { key, controller: new AbortController(), promise: Promise.resolve() };
+  const run: ActiveRecall = { key, chat, scope: hostScope(), visibleSummaries: new Set(),
+    controller: new AbortController(), promise: Promise.resolve() };
   activeRecall = run;
   const onAbort = () => run.controller.abort(new Error('召回已取消'));
   signal?.addEventListener('abort', onAbort, { once: true });
@@ -289,7 +346,7 @@ export async function runVectorRecall(signal?: AbortSignal, archive?: RecallArch
   resetRecallDebug();
   run.promise = Promise.resolve().then(async () => {
     run.controller.signal.throwIfAborted();
-    return abortable(executeVectorRecall(run.controller.signal, archive), run.controller.signal);
+    return abortable(executeVectorRecall(run, archive), run.controller.signal);
   }).catch(error => {
     if (activeRecall !== run) return;
     console.warn('[柏宝书向量] 召回失败(降级为不召回):', error);
@@ -304,18 +361,28 @@ export async function runVectorRecall(signal?: AbortSignal, archive?: RecallArch
     catch { /* 已记录失败；宿主暂不可写。 */ }
   }).finally(() => {
     signal?.removeEventListener('abort', onAbort);
-    if (activeRecall !== run) return;
+    if (activeRecall !== run) {
+      // 同一聊天的新召回接手尚未执行的隐藏；切换聊天后绝不触碰新窗口。
+      if (run.hideAfterRecall && activeRecall?.chat === chat && activeRecall.scope === run.scope)
+        activeRecall.hideAfterRecall ??= run.hideAfterRecall;
+      return;
+    }
     if (recallDebug.status.startsWith('进行中')) {
       setRecallStatus('召回失败：内容已变');
       for (const key of ['summaryStatus', 'knowledgeStatus'] as const)
         if (['待检索', '已命中'].includes(recallDebug[key] ?? '')) recallDebug[key] = '未注入';
     }
     activeRecall = null;
+    if (run.hideAfterRecall && getContext()?.chat === chat && hostScope() === run.scope &&
+        engineActiveHere() && apiSettings.autoHideEnabled) {
+      return run.hideAfterRecall().catch(error => console.warn('[柏宝书] 召回后同步隐藏失败', error));
+    }
   });
   return run.promise;
 }
 
-async function executeVectorRecall(signal: AbortSignal, archive?: RecallArchive): Promise<void> {
+async function executeVectorRecall(run: ActiveRecall, archive?: RecallArchive): Promise<void> {
+  const signal = run.controller.signal;
   const database = currentVectorDb()!;
   const ctx = getContext()!;
   const chat = recallInputChat(ctx.chat);
@@ -634,19 +701,6 @@ async function executeVectorRecall(signal: AbortSignal, archive?: RecallArchive)
     // 4) 分档 + 上限(now = 故事内最新时间,作相对时间参照点,对齐历史摘要注入)
     selected = selectRecall(ranked, bm25Results, hybridEnabled ? results : ranked, cfg, contextRanked);
     ({ text: summaryText, tiers } = buildRecallText(selected, selfScope, now, neighbors));
-    if (canonicalView) {
-      const lib = await activeLibrary();
-      if (!await current(lib, canonicalView)) {
-        const latest = await syncDaily();
-        if (!stillCurrent()) return;
-        if (latest.branch.id !== canonicalView.branch.id || leafFingerprint() !== leafVersion) throw new Error('摘要已改变');
-        const latestEvents = relevantEvents((await eventView(lib, latest)).cards);
-        if (JSON.stringify(latestEvents) !== JSON.stringify(eventCards)) throw new Error('相关事件已改变');
-        canonicalView = latest;
-      }
-      eventText = wrapEvents(eventCards, canonicalView, selected.map(s => s.hit.leafId), exclude, dailySettings);
-      if (!await current(lib, canonicalView)) throw new Error('档案已改变');
-    }
   } catch (error) {
     signal.throwIfAborted();
     failSummary('处理失败', error);
@@ -662,11 +716,28 @@ async function executeVectorRecall(signal: AbortSignal, archive?: RecallArchive)
       recallDebug.knowledgeStatus = '结果已失效'; recallDebug.detail += `${String(error)}\n`;
     }
   }
+  // 在知识库核对后一次性复核档案。补摘若刚好在等待期间入库，同样走候选和事件核对。
   if (canonicalView && summaryText) {
     try {
-      if (canonicalLib !== await activeLibrary() || !await current(canonicalLib!, canonicalView)) throw new Error('档案已改变');
+      const lib = await activeLibrary();
+      if (canonicalLib !== lib) throw new Error('档案已改变');
+      if (!await current(lib, canonicalView)) {
+        signal.throwIfAborted();
+        const published = newerRecallProjection(lib, canonicalView);
+        const latest = published?.view ?? await syncDaily();
+        if (!stillCurrent()) return;
+        if (latest.branch.id !== canonicalView.branch.id || leafFingerprint() !== leafVersion) throw new Error('摘要已改变');
+        const projection = published?.events ?? syncedEventProjection(lib, latest) ?? await eventView(lib, latest);
+        if (!sameRecallEvents(eventCards, relevantEvents(projection.cards), run.visibleSummaries))
+          throw new Error('相关事件已改变');
+        if (!await current(lib, latest)) throw new Error('档案已改变');
+        canonicalView = latest;
+      }
+      if (lib !== await activeLibrary()) throw new Error('档案已改变');
+      // 本轮只使用原来的事件位置和补充进展，新关联留到下一次检索。
+      eventText = wrapEvents(eventCards, canonicalView, selected.map(s => s.hit.leafId), exclude, dailySettings);
     } catch (error) {
-      signal.throwIfAborted(); failSummary('结果已失效', error);
+      signal.throwIfAborted(); failSummary('处理失败', error);
       summaryText = eventText = ''; selected = []; ranked = []; tiers.clear();
     }
   }
