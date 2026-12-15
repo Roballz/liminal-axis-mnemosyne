@@ -2,8 +2,9 @@
 import { computed, ref } from 'vue';
 import Icon from '@/components/Icon.vue';
 import ModalMask from '@/components/ModalMask.vue';
-import { appendOpToLatestLeaf, sceneId } from '@/memory/apply';
+import { appendOpToLatestLeaf, buildSceneLocationIndex, sceneId } from '@/memory/apply';
 import { directions, positions, sceneRelations } from '@/memory/sceneMap';
+import { buildSceneOverviewDraft } from '@/memory/sceneContext';
 import { memory } from '@/memory/store';
 import type { MemScene, SceneLinkDelta, SceneOp, SceneRelation } from '@/memory/types';
 import { toast } from '@/st/toast';
@@ -19,6 +20,16 @@ const name = ref(node?.name ?? '');
 const parentId = ref(node?.parentId ?? props.currentId);
 const desc = ref(node?.desc ?? '');
 const position = ref(node?.position ?? '');
+const overviewEnabled = ref(node?.overview?.enabled ?? false);
+const overviewText = ref(node?.overview?.text ?? '');
+const overviewDraft = ref<string | null>(null);
+function makeOverviewDraft() {
+  if (!node || scope !== getContext()?.getCurrentChatId?.()) return;
+  const index = buildSceneLocationIndex(memory.scenes);
+  const region = index.byId.get(node.id);
+  if (!region) return;
+  overviewDraft.value = buildSceneOverviewDraft(index, region);
+}
 const original = node ? sceneRelations(memory.scenes, node.id) : new Map<string, SceneRelation>();
 const byId = computed(() => new Map(memory.scenes.map(s => [s.id, s])));
 const targets = computed<PlaceOption[]>(() => {
@@ -84,7 +95,10 @@ function save() {
     const target = byId.value.get(targetId);
     if (target) links.push({ to: target.path.join(' › '), targetId, remove: true });
   }
+  const overviewChanged = overviewEnabled.value !== (node?.overview?.enabled ?? false)
+    || overviewText.value !== (node?.overview?.text ?? '');
   const patch = {
+    ...(overviewChanged ? { overview: { enabled: overviewEnabled.value, text: overviewText.value.trim() } } : {}),
     ...(desc.value.trim() && desc.value.trim() !== node?.desc ? { desc: desc.value.trim() } : {}),
     ...(position.value !== (node?.position ?? '') ? { position: position.value } : {}),
     ...(links.length ? { links } : {}),
@@ -127,6 +141,24 @@ function save() {
         <span class="bbs-modal-label">描述{{ !node || node.desc ? '（必填）' : '' }}</span>
         <textarea v-model="desc" class="bbs-input" rows="2" placeholder="地点用途与特征"></textarea>
       </label>
+      <section class="relations">
+        <label class="closed">
+          <input v-model="overviewEnabled" type="checkbox" />区域总览
+        </label>
+        <p>位于本地点或下级时，用保存的总览替换此区域的简略目录。关闭或留空时仍显示目录，关闭不会清除文字。</p>
+        <template v-if="overviewEnabled">
+          <textarea v-model="overviewText" class="bbs-input" rows="5" aria-label="区域地图总览" placeholder="写下区域布局、入口和常用通路"></textarea>
+          <button v-if="node" type="button" class="bbs-btn add" @click="makeOverviewDraft">从已保存地图生成草稿</button>
+          <template v-if="overviewDraft !== null">
+            <p v-if="!overviewDraft">暂无可生成的地点或公开关系。</p>
+            <template v-else>
+              <textarea :value="overviewDraft" class="bbs-input" rows="4" readonly aria-label="地图总览草稿预览"></textarea>
+              <button type="button" class="bbs-btn add" @click="overviewText = overviewDraft; overviewDraft = null">{{ overviewText.trim() ? '用草稿替换编辑框' : '把草稿填入编辑框' }}</button>
+            </template>
+            <p>草稿只取结构化地点和公开关系，不复制自由描述，不带标为隐蔽或秘密的关系。确认后才填入，保存后才注入。</p>
+          </template>
+        </template>
+      </section>
       <div class="relations">
         <strong>空间关系</strong>
         <p>每个地点只填一行，两端共享。方位指对方相对这里的位置。</p>

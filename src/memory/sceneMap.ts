@@ -47,6 +47,11 @@ export function spatialPatch(raw: Record<string, unknown>, manual: boolean): Par
   const patch: Partial<SceneDelta> = {};
   const pos = direction(raw.position);
   if (positions.includes(pos) || (manual && raw.position === '')) patch.position = pos;
+  const overview = raw.overview;
+  if (manual && overview && typeof overview === 'object' && 'enabled' in overview && 'text' in overview
+    && typeof overview.enabled === 'boolean' && typeof overview.text === 'string') {
+    patch.overview = { enabled: overview.enabled, text: overview.text };
+  }
   if (Array.isArray(raw.links)) {
     const links = raw.links.map(l => cleanLink(l, manual)).filter((l): l is SceneLinkDelta => !!l);
     if (links.length) patch.links = links;
@@ -155,6 +160,10 @@ export class SceneReplay {
   patch(node: MemScene, entry: SceneDelta, time: number) {
     if (entry.position !== undefined) {
       node.position = entry.position || undefined;
+      node.updatedAt = time;
+    }
+    if (entry.overview !== undefined) {
+      node.overview = { ...entry.overview };
       node.updatedAt = time;
     }
     for (const { to, targetId, replace, remove, ...patch } of entry.links ?? []) {

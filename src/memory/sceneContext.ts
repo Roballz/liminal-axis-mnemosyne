@@ -1,5 +1,5 @@
 import type { SceneLocationIndex } from './apply';
-import { sceneLocationKey } from './sceneMap';
+import { reverseRelation, sceneLocationKey } from './sceneMap';
 import type { MemScene, SceneRelation } from './types';
 
 function side(value: string) {
@@ -21,7 +21,124 @@ export function describeRelation(a: string, b: string, link: SceneRelation) {
   return facts.join('，') + (detail.length ? `（${detail.join('，')}）` : '');
 }
 
-/** One pass over the current snapshot. Never changes presence, storage, or the travel destination. */
+// The map uses one subject per row. The summary editor keeps the explicit
+// two-endpoint description above, since its lines are not organized by subject.
+function describeLocationRelations(relations: { name: string; link: SceneRelation }[]): string[] {
+  const directions = new Map<string, string[]>();
+  const adjacent: string[] = [];
+  const paths = new Map<string, { link: SceneRelation; names: string[] }>();
+  for (const { name, link } of relations) {
+    if (link.dir) {
+      const names = directions.get(link.dir) ?? [];
+      names.push(name);
+      directions.set(link.dir, names);
+    }
+    if (link.rel?.includes('相邻')) adjacent.push(name);
+    if (link.rel?.includes('连通')) {
+      const key = JSON.stringify([link.way ?? '双向', link.kind ?? '普通', link.via ?? '', link.condition ?? '', !!link.closed]);
+      const path = paths.get(key) ?? { link, names: [] };
+      path.names.push(name);
+      paths.set(key, path);
+    }
+  }
+  const facts = Array.from(directions, ([dir, names]) => `${side(dir)}有${names.join('、')}`);
+  if (adjacent.length) facts.push(`与${adjacent.join('、')}相邻`);
+  for (const { link, names } of paths.values()) {
+    const to = names.join('、');
+    const kind = link.kind && link.kind !== '普通' ? link.kind : '';
+    const way = link.way === '单向' ? '仅本地可通往对方' : link.way === '反向' ? '仅对方可通往本地' : '';
+    const detail = [kind, link.via && `经${link.via}`, way, link.condition && `通行条件：${link.condition}`].filter(Boolean);
+    const suffix = detail.length ? `（${detail.join('，')}）` : '';
+    if (link.closed) facts.push(`与${to}之间的通路已封闭${suffix}`);
+    else if (!kind && !link.condition && link.via && !way) facts.push(`经${link.via}与${to}连通`);
+    else if (way) facts.push(`与${to}之间有单向通路${suffix}`);
+    else facts.push(`与${to}连通${suffix}`);
+  }
+  return facts;
+}
+
+/** Keep only remote nodes in this tree; anchor a detached subtree to its nearest shown parent. */
+function remoteDirectory(nodes: MemScene[], byId: Map<string, MemScene>, label: (node: MemScene, min?: number) => string): string[] {
+  if (!nodes.length) return [];
+  const ids = new Set(nodes.map(node => node.id));
+  const children = new Map<string, MemScene[]>();
+  const groups = new Map<string, MemScene[]>();
+  for (const node of nodes) {
+    const tree = ids.has(node.parentId) ? children : groups;
+    const parentId = tree === groups && !byId.has(node.parentId) ? '' : node.parentId;
+    const siblings = tree.get(parentId) ?? [];
+    siblings.push(node);
+    tree.set(parentId, siblings);
+  }
+  const lines = ['### 其他已知地点', '缩进和 › 表示归属；「、」并列，不表示方位或通路。'];
+  for (const [parentId, roots] of groups) {
+    const parent = byId.get(parentId);
+    const rootLeaves = parent ? roots.filter(node => !children.has(node.id)) : [];
+    if (parent) lines.push(`- ${label(parent, 2)}${rootLeaves.length ? '：' + rootLeaves.map(node => node.name).join('、') : ''}`);
+    const stack = roots.filter(node => !parent || children.has(node.id))
+      .reverse().map(node => ({ node, depth: parent ? 1 : 0 }));
+    while (stack.length) {
+      const { node, depth } = stack.pop()!;
+      const path = [node.name];
+      let group = children.get(node.id) ?? [];
+      // A single leaf is shorter after a colon; collapse only unbranched chains to another parent.
+      while (group.length === 1 && children.has(group[0].id)) {
+        path.push(group[0].name);
+        group = children.get(group[0].id)!;
+      }
+      const leaves: string[] = [];
+      const branches: MemScene[] = [];
+      for (const child of group) {
+        if (children.has(child.id)) branches.push(child);
+        else leaves.push(child.name);
+      }
+      lines.push(`${'  '.repeat(depth)}- ${path.join(' › ')}${leaves.length ? '：' + leaves.join('、') : ''}`);
+      for (let i = branches.length - 1; i >= 0; i--) stack.push({ node: branches[i], depth: depth + 1 });
+    }
+  }
+  return lines;
+}
+
+function inside(node: MemScene, region: MemScene): boolean {
+  return node.id === region.id || node.id.startsWith(region.id + '/');
+}
+
+/** Draft from saved structured facts only; do not copy descriptions that may contain secrets. */
+export function buildSceneOverviewDraft(index: SceneLocationIndex, region: MemScene): string {
+  const { byId, byParent } = index;
+  const label = (node: MemScene) => index.names.label(node);
+  const relations = new Map<string, string[]>();
+  for (const source of byId.values()) {
+    for (const edge of source.links ?? []) {
+      if (edge.kind === '秘密' || edge.kind === '隐蔽') continue;
+      const target = byId.get(edge.targetId);
+      if (!target || (!inside(source, region) && !inside(target, region))) continue;
+      const flip = !inside(source, region);
+      const here = flip ? target : source;
+      const there = flip ? source : target;
+      const facts = describeLocationRelations([{ name: label(there), link: flip ? reverseRelation(edge) : edge }]);
+      if (facts.length) {
+        const rows = relations.get(here.id) ?? [];
+        rows.push(...facts);
+        relations.set(here.id, rows);
+      }
+    }
+  }
+  const lines: string[] = [];
+  const stack = [{ node: region, depth: 0 }];
+  while (stack.length) {
+    const { node, depth } = stack.pop()!;
+    const facts = relations.get(node.id) ?? [];
+    const placement = depth && node.position ? side(node.position) : '';
+    const detail = [...(placement ? [placement] : []), ...facts];
+    if (depth || detail.length) lines.push(`${'  '.repeat(Math.max(0, depth - 1))}- ${node.name}${detail.length ? '：' + detail.join('，') : ''}`);
+    const children = byParent.get(node.id) ?? [];
+    for (let i = children.length - 1; i >= 0; i--) stack.push({ node: children[i], depth: depth + 1 });
+  }
+  return lines.join('\n');
+}
+
+/** Linear scans of the current snapshot; never changes presence, storage, or the travel destination. */
 export function sceneContext(index: SceneLocationIndex, current: MemScene | null, recent: string): string {
   const { byId, byName } = index;
   if (!byId.size) return '';
@@ -30,12 +147,14 @@ export function sceneContext(index: SceneLocationIndex, current: MemScene | null
   const focus = new Set<string>();
   const areas = new Set<string>();
   const local = new Set<string>();
+  let overviewRegion: MemScene | undefined;
   const detailed = new Set<string>();
   if (current) {
-    lines.push('当前所在（由大到小）' + current.path.join(' › '));
+    lines.push('当前所在（由大到小）：' + current.path.join(' › '));
     focus.add(current.id);
     let node: MemScene | undefined = current;
     while (node && !detailed.has(node.id)) {
+      if (!overviewRegion && node.overview?.enabled && node.overview.text.trim()) overviewRegion = node;
       detailed.add(node.id);
       local.add(node.id);
       node = byId.get(node.parentId);
@@ -92,42 +211,63 @@ export function sceneContext(index: SceneLocationIndex, current: MemScene | null
     if (areas.has(s.id) || areas.has(s.parentId) || (s.path.length > 3 && areas.has(byId.get(s.parentId)?.parentId ?? ''))) local.add(s.id);
   }
 
-  const nearby = new Map<string, string[]>();
-  const remote = new Map<string, string[]>();
-  const routes: string[] = [];
-  const detail: string[] = [];
+  const rank = (id: string) => id === current?.id ? 3 : detailed.has(id) ? 2 : local.has(id) ? 1 : 0;
+  const related = new Map<string, { name: string; link: SceneRelation }[]>();
   for (const s of byId.values()) {
-    const hasDetail = detailed.has(s.id);
-    const pos = s.position ? '（' + side(s.position) + '）' : '';
-    if (hasDetail && (s.desc || pos)) {
-      const desc = s.desc?.replace(/[\r\n]+/g, ' ').trim();
-      detail.push(`- ${label(s)}${pos}${desc ? '　' + desc : ''}`);
-    }
-    // The current path already names every ancestor; retain the parent for all other groups.
-    if (!chain.has(s.id)) {
-      const medium = local.has(s.id);
-      const groups = medium ? nearby : remote;
-      const list = groups.get(s.parentId) ?? [];
-      list.push(s.name + (medium && !hasDetail ? pos : ''));
-      groups.set(s.parentId, list);
-    }
     for (const link of s.links ?? []) {
       const target = byId.get(link.targetId);
       if (!target || (!local.has(s.id) && !local.has(target.id))) continue;
-      routes.push('- ' + describeRelation(label(s), label(target), link));
+      const flip = rank(target.id) > rank(s.id);
+      const owner = flip ? target : s;
+      const other = flip ? s : target;
+      const entries = related.get(owner.id) ?? [];
+      entries.push({ name: label(other), link: flip ? reverseRelation(link) : link });
+      related.set(owner.id, entries);
     }
   }
-  function section(title: string, groups: Map<string, string[]>) {
+  type Group = { names: string[]; rows: string[] };
+  const nearby = new Map<string, Group>();
+  const remote: MemScene[] = [];
+  function group(groups: Map<string, Group>, parent: string) {
+    const entry = groups.get(parent) ?? { names: [], rows: [] };
+    groups.set(parent, entry);
+    return entry;
+  }
+  for (const s of byId.values()) {
+    const hasDetail = detailed.has(s.id);
+    const medium = local.has(s.id);
+    const facts = describeLocationRelations(related.get(s.id) ?? []);
+    const desc = hasDetail ? s.desc?.replace(/[\r\n]+/g, ' ').trim() : '';
+    if (hasDetail || (medium && s.position) || facts.length) {
+      const parent = byId.get(s.parentId);
+      if (parent) facts.unshift(`位于${label(parent)}${s.position ? side(s.position) : '内'}`);
+    }
+    if (facts.length || desc) {
+      const row = `- ${label(s)}　${facts.length ? facts.join('，') + '。' : ''}${desc || ''}`;
+      if (chain.has(s.id)) lines.push(row);
+      else group(nearby, s.parentId).rows.push(row);
+    } else if (!chain.has(s.id)) {
+      if (medium) group(nearby, s.parentId).names.push(s.name);
+      else if (!overviewRegion || !inside(s, overviewRegion)) remote.push(s);
+    }
+  }
+  function section(title: string, groups: Map<string, Group>) {
     if (!groups.size) return;
     lines.push('### ' + title);
-    for (const [parent, names] of groups) {
+    for (const [parent, { names, rows }] of groups) {
       const owner = byId.get(parent);
-      lines.push(`- ${owner ? label(owner, 2) + '含' : '顶级地点有'}${names.join('、')}`);
+      if (names.length) lines.push(`- ${owner ? label(owner, 2) + '：' : '顶级地点：'}${names.join('、')}`);
+      lines.push(...rows);
     }
   }
-  lines.push(...detail);
+  if (overviewRegion) lines.push('### ' + label(overviewRegion) + '地图总览', overviewRegion.overview!.text.trim());
   section('所在区域与相关地点', nearby);
-  if (routes.length) lines.push('### 方位与通路', ...routes);
-  section('其他已知地点', remote);
+  // Keep the current top-level region's remaining directory together ahead of unrelated regions.
+  // Reorder only name-only rows: do not promote them to local detail or expand their relations.
+  const rootName = current?.path[0];
+  const ordered = rootName
+    ? remote.filter(node => node.path[0] === rootName).concat(remote.filter(node => node.path[0] !== rootName))
+    : remote;
+  for (const row of remoteDirectory(ordered, byId, label)) lines.push(row);
   return lines.join('\n');
 }

@@ -143,6 +143,12 @@ export function normalizeTemplate(raw: unknown): VarTemplate {
  * id 确定性:`scene:${规范化路径,'/'分隔}`,故同一路径每次重放得同一 id、手动 op 可稳定引用。
  * 改某级名字 = 换 id(用 remove 旧 + add 新表达,见 apply.renameScene)。
  */
+/** User-authored regional map; never written by the summary model. */
+export interface SceneOverview {
+  enabled: boolean;
+  text: string;
+}
+
 export interface MemScene {
   id: string;
   /** 本级地名(路径最后一段原文) */
@@ -153,6 +159,7 @@ export interface MemScene {
   parentId: string;
   /** 在父区域中的位置。links 只在首次登记的一端存一份，反向按需换算。 */
   position?: string;
+  overview?: SceneOverview;
   links?: SceneEdge[];
   /** 地点描述(简短客观) */
   desc?: string;
@@ -606,6 +613,7 @@ export interface SceneDelta {
   /** 完整地理路径,由粗到细(如 ["王都","城西区","归雁客栈"]) */
   path: string[];
   position?: string;
+  overview?: SceneOverview;
   links?: SceneLinkDelta[];
   /** 新地点必填，已有地点仅更新空间信息时可以省略 */
   desc?: string;

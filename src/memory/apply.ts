@@ -136,7 +136,7 @@ function cleanSceneDelta(raw: unknown, stored: boolean): SceneDelta | null {
   const path = cleanPath(raw.path);
   const desc = optText(raw.desc);
   const extra = spatialPatch(raw, stored);
-  return path.length && (desc || extra.links || extra.position !== undefined)
+  return path.length && (desc || extra.links || extra.position !== undefined || extra.overview)
     ? { path, ...(desc ? { desc } : {}), ...extra } : null;
 }
 
@@ -932,6 +932,7 @@ function reparentScenePath(mem: BaibaiMemory, graph: SceneReplay, r: SceneRepare
       existing.updatedAt = t;
       claimed.set(targetId, existing);
       existing.position ??= entry.scene.position;
+      existing.overview ??= entry.scene.overview;
       mergedAway.set(entry.scene, existing);
       continue;
     }
@@ -1293,7 +1294,7 @@ function applyStoredDeltaTo(mem: BaibaiMemory, d: StoredDelta, leaf: { id: strin
     const pending: [MemScene, SceneDelta][] = [];
     const applyNode = (entry: SceneDelta, update: boolean) => {
       const node = upsertScenePath(mem, graph, entry, update, t);
-      if (node && (entry.links || entry.position !== undefined)) pending.push([node, entry]);
+      if (node && (entry.links || entry.position !== undefined || entry.overview)) pending.push([node, entry]);
     };
     for (const a of d.scenes.add ?? []) applyNode(a, false);
     for (const u of d.scenes.update ?? []) applyNode(u, true);

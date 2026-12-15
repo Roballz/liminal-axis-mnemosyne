@@ -10,7 +10,7 @@ import { buildSummaryPrompt, buildBatchSummaryPrompt } from './prompts';
 import { memory, recomputeDerived } from './store';
 import { createEmptyMemory, type StoredDelta, type SceneDelta, type MemScene } from './types';
 import { sceneRelations } from './sceneMap';
-import { sceneContext } from './sceneContext';
+import { buildSceneOverviewDraft, sceneContext } from './sceneContext';
 
 const original = { injection: { ...apiSettings.injection }, only: apiSettings.summaryOnlyMode,
   keep: apiSettings.keepRecent, prompt: apiSettings.prompts.summary };
@@ -168,12 +168,12 @@ it('按地点分区并去重，近期明确提及才展开远处目标，旅行�
   const ctx = useChat([message(base)]);
   const text = inject.buildStateInjectionText();
   expect(text).toContain('云城 › 东楼 › 前厅');
-  expect(text).toContain('前厅（中央）');
-  expect(text).toContain('小厅在前厅东北侧');
-  expect(text).toContain('仅从前厅通往小厅');
+  expect(text).toContain('前厅　位于东楼中央');
+  expect(text).toContain('东北侧有小厅');
+  expect(text).toContain('仅本地可通往对方');
   expect(text.match(/前厅侧门/g)).toHaveLength(1);
-  expect(text).toContain('西楼 › 书房在前厅西侧');
-  expect(text).toContain('山城 › 古院含茶室、偏房');
+  expect(text).toContain('西侧有西楼 › 书房');
+  expect(text).toContain('山城 › 古院：茶室、偏房');
   expect(text).not.toContain('云城 › 东楼 › 长廊');
   expect(text).not.toContain('玻璃天窗');
   expect(text).not.toContain('石阶');
@@ -188,6 +188,163 @@ it('按地点分区并去重，近期明确提及才展开远处目标，旅行�
   expect(inject.buildStateInjectionText()).not.toContain('前厅侧门');
   apiSettings.summaryOnlyMode = true;
   expect(inject.buildStateInjectionText()).toBe('');
+});
+
+it('每条方位以行首地点为参照，合并同向、相邻及同属性通路而不重复边', () => {
+  const current = ['城', '府', '居室'];
+  const ctx = useChat([message({ locationPath: current, scenes: { add: [
+    { ...room(['城', '府'], '官署'), position: '中央' },
+    { ...room(current, '有书案'), position: '东', links: [
+      { to: ['水池', '花架'], dir: '东' },
+      { to: '花架', rel: '相邻且连通', via: '木廊' },
+      { to: '库房', dir: '西北', rel: '相邻' },
+    ] },
+    { ...room(['城', '府', '庭院']), position: '中央', links: [
+      { to: '居室', dir: '东', rel: '相邻且连通', via: '东侧连廊' },
+    ] },
+    { ...room(['城', '府', '庭院', '井口']), position: '东北' },
+    room(['城', '府', '庭院', '水池']),
+    room(['城', '府', '庭院', '花架']),
+    room(['城', '府', '库房']),
+  ] } })]);
+  const before = structuredClone(ctx.chat);
+  const text = inject.buildStateInjectionText();
+  expect(text).toContain('府　位于城中央。官署');
+  expect(text).toContain('居室　位于府东侧，东侧有水池、花架，西北侧有库房，西侧有庭院');
+  expect(text).toContain('与花架、库房、庭院相邻，经木廊与花架连通，经东侧连廊与庭院连通。有书案');
+  expect(text).toContain('### 所在区域与相关地点');
+  expect(text).toContain('庭院　位于府中央。');
+  expect(text).toContain('井口　位于庭院东北侧。');
+  expect(text).not.toContain('方位与通路');
+  expect(text.match(/东侧连廊/g)).toHaveLength(1);
+  expect(ctx.chat).toEqual(before);
+});
+
+it('合并通路只合并同属性，反向显示不改变封闭、条件、秘密或单向含义', () => {
+  const current = ['城', '府', '居室'];
+  useChat([message({ locationPath: current, scenes: { add: [
+    room(current), { ...room(['城', '府', '井口']), links: [
+      { to: '居室', dir: '西北', rel: '相邻且连通', way: '单向', condition: '凭牌', via: '石阶', kind: '秘密', closed: true },
+    ] },
+    { ...room(['城', '府', '木门']), links: [{ to: '居室', rel: '连通' }] },
+    { ...room(['城', '府', '窗台']), links: [{ to: '居室', rel: '连通' }] },
+    { ...room(['城', '府', '侧门']), links: [{ to: '居室', rel: '连通', way: '反向' }] },
+  ] } })]);
+  const text = inject.buildStateInjectionText();
+  expect(text).toContain('东南侧有井口，与井口相邻');
+  expect(text).toContain('与井口之间的通路已封闭（秘密，经石阶，仅对方可通往本地，通行条件：凭牌）');
+  expect(text).toContain('与木门、窗台连通');
+  expect(text).toContain('与侧门之间有单向通路（仅本地可通往对方）');
+  expect(text).not.toContain('与井口连通');
+});
+
+it('未知方位只说明归属；远处多级目录并列叶子、压缩独支，名称不重复', () => {
+  const current = ['新城', '旅馆', '房间'];
+  useChat([message({ locationPath: current, scenes: { add: [
+    room(current, '有窗'),
+    room(['新城', '旅馆', '大厅']),
+    room(['新城', '旅馆', '大厅', '柜台']),
+    room(['新城', '旅馆', '大厅', '柜台', '抽屉']),
+    room(['旧城', '山庄', '上层', '书房']),
+    room(['旧城', '山庄', '上层', '客房']),
+    room(['旧城', '山庄', '下层', '书房']),
+    room(['旧城', '山庄', '长廊']),
+    room(['旧城', '码头']),
+    room(['远岛']),
+    room(['海港', '旧街', '戏院', '后台']),
+  ] } })]);
+  const text = inject.buildStateInjectionText();
+  expect(text).toContain('旅馆　位于新城内。');
+  expect(text).toContain('房间　位于旅馆内。有窗');
+  expect(text).not.toContain('位于内');
+  const [, directory] = text.split('### 其他已知地点');
+  expect(directory).toContain('- 旧城：码头\n  - 山庄：长廊\n    - 上层：书房、客房\n    - 下层：书房');
+  expect(directory).toContain('- 大厅 › 柜台：抽屉');
+  expect(directory).toContain('- 远岛');
+  expect(directory).toContain('- 海港 › 旧街 › 戏院：后台');
+  expect(directory.match(/山庄/g)).toHaveLength(1);
+  expect(directory).not.toContain('位于');
+});
+
+it('其他目录先展示当前顶级区域的各支，不展开描述或注入远支通路', () => {
+  const current = ['今城', '北区', '宅邸', '卧室'];
+  const scenes = deriveMemory([message({ scenes: { add: [
+    room(['旧城', '旧山', '旧屋']),
+    room(['今城', '南区', '画馆', '展厅'], '远支说明'),
+    room(current),
+    room(['另一城', '高楼', '客房']),
+    { ...room(['今城', '西区', '观测站']), links: [{ to: '展厅', rel: '连通', via: '远支小径' }] },
+  ] } })]).scenes;
+  const index = buildSceneLocationIndex(scenes);
+  const out = sceneContext(index, index.byId.get(sceneId(current))!, '');
+  const directory = out.split('### 其他已知地点')[1];
+  expect(directory).toContain('- 今城\n  - 南区 › 画馆：展厅\n  - 西区：观测站\n- 旧城');
+  expect(directory.indexOf('旧城')).toBeLessThan(directory.indexOf('另一城'));
+  expect(directory.match(/展厅/g)).toHaveLength(1);
+  expect(out).not.toContain('远支说明');
+  expect(out).not.toContain('远支小径');
+  const noLocation = sceneContext(index, null, '').split('### 其他已知地点')[1];
+  expect(noLocation.indexOf('旧城')).toBeLessThan(noLocation.indexOf('今城'));
+});
+
+it('区域总览只随当前位置生效，替换该区域远处目录并保留当前路径和邻区', () => {
+  const region = ['今城', '楼阁'];
+  const inner = [...region, '北院'];
+  const current = [...inner, '卧室'];
+  const outside = ['今城', '旧馆'];
+  const ctx = useChat([message({ locationPath: current, scenes: { add: [
+    room(current, '有书桌'), room([...region, '南院', '展厅', '藏柜']),
+    room([...inner, '庭院', '深井', '井室', '石台']),
+    room([...outside, '茶室']), room(['远城', '钟塔']),
+  ] } })]);
+  expect(appendOpToLatestLeaf({ scenes: { ops: [
+    { op: 'update', path: region, overview: { enabled: true, text: '南门接广场。' } },
+    { op: 'update', path: inner, overview: { enabled: true, text: '   ' } },
+  ] } })).toBe(true);
+  const within = inject.buildStateInjectionText();
+  expect(within).toContain('今城 › 楼阁 › 北院 › 卧室');
+  expect(within).toContain('卧室　位于北院内。有书桌');
+  expect(within).toContain('### 楼阁地图总览\n南门接广场。');
+  expect(within.indexOf('地图总览')).toBeLessThan(within.indexOf('### 所在区域与相关地点'));
+  expect(within).not.toContain('藏柜');
+  expect(within).toContain('旧馆：茶室');
+  expect(within).toContain('钟塔');
+  expect(appendOpToLatestLeaf({ scenes: { ops: [
+    { op: 'update', path: inner, overview: { enabled: true, text: '北院总览文字。' } },
+  ] } })).toBe(true);
+  const nested = inject.buildStateInjectionText();
+  expect(nested).toContain('### 北院地图总览\n北院总览文字。');
+  expect(nested).not.toContain('南门接广场');
+  expect(nested).toContain('藏柜');
+  ctx.chat.push(message({ locationPath: outside }, '楼阁一别多年'));
+  recomputeDerived();
+  const away = inject.buildStateInjectionText();
+  expect(away).not.toContain('地图总览');
+  expect(away).toContain('藏柜');
+});
+
+it('总览重放保留用户文本和开关，拒绝模型写入，草稿只引用公开结构事实', () => {
+  const region = ['城', '官署'];
+  const gateway = [...region, '东门'];
+  const changed = ['城', '新官署'];
+  const chat = [message({ scenes: { add: [
+    { ...room(region, '自由描述秘密甲'), overview: { enabled: true, text: '手写正文' } },
+    room(gateway), room(['城', '广场']), room([...region, '走廊']), room([...region, '花园']),
+    { ...room([...region, '石室']), links: [{ to: '东门', rel: '连通', kind: '秘密', via: '秘密乙' }] },
+    { ...room([...region, '风井']), links: [{ to: '东门', rel: '连通', kind: '隐蔽', via: '秘密丙' }] },
+    { ...room(['城', '高台']), links: [{ to: '东门', rel: '连通', way: '单向', via: '木桥', closed: true, condition: '凭牌' }] },
+  ] } }),
+  message(finalizeDelta({ scenes: { update: [{ path: region, desc: '更新自由描述秘密甲', overview: { enabled: false, text: '模型改写' } }] } }, [])),
+  message({ scenes: { ops: [{ op: 'reparent', node: region, newPath: changed, followLocations: true }] } })];
+  const scenes = deriveMemory(JSON.parse(JSON.stringify(chat))).scenes;
+  const index = buildSceneLocationIndex(scenes);
+  const movedRegion = index.byId.get(sceneId(changed))!;
+  expect(movedRegion.overview).toEqual({ enabled: true, text: '手写正文' });
+  const draft = buildSceneOverviewDraft(index, movedRegion);
+  expect(draft).toContain('东门：与高台之间的通路已封闭（经木桥，仅对方可通往本地，通行条件：凭牌）');
+  expect(draft).not.toMatch(/秘密[甲乙丙]|手写正文|模型改写/);
+  chat.push(message({ scenes: { ops: [{ op: 'update', path: changed, overview: { enabled: false, text: '手写正文' } }] } }));
+  expect(deriveMemory(chat).scenes.find(s => s.id === movedRegion.id)?.overview).toEqual({ enabled: false, text: '手写正文' });
 });
 
 it('通路不改变 NPC 在场判定或物品可达性，旧位置数据无需迁移', () => {
@@ -215,14 +372,16 @@ it('内置、已保存的旧模板和批量提示词都能看到关系和单端�
 
 it('带数据创建新聊天后仍可反向查看并保留空间信息', async () => {
   apiSettings.keepRecent = 1;
-  const source = useChat([message(base), message(), message()]);
+  const seeded = structuredClone(base);
+  seeded.scenes!.add![0].overview = { enabled: true, text: '随档总览' };
+  const source = useChat([message(seeded), message(), message()]);
   const target = { ...source, chat: [] as STMessage[], chatMetadata: {}, getCurrentChatId: () => 'other' };
   vi.spyOn(context, 'getDoNewChat').mockResolvedValue(async () => { vi.mocked(context.getContext).mockReturnValue(target); });
   vi.spyOn(inject, 'refreshInjection').mockImplementation(() => {});
   expect(await createNewChatWithCarryover()).toBe(true);
   const scenes = deriveMemory(target.chat).scenes;
   expect(link(scenes, hall, foyer)).toMatchObject({ way: '反向', dir: '西南', kind: '秘密' });
-  expect(scenes.find(s => s.name === '前厅')?.position).toBe('中央');
+  expect(scenes.find(s => s.name === '前厅')).toMatchObject({ position: '中央', overview: { enabled: true, text: '随档总览' } });
 });
 
 it('大目录中查询连续路径只查看同名末端候选，地图不按每条边重复遍历全表', () => {
@@ -237,7 +396,7 @@ it('大目录中查询连续路径只查看同名末端候选，地图不按每�
   expect(scan).not.toHaveBeenCalled();
   const out = sceneContext(index, index.byId.get('scene:城/楼935/书房')!, '去楼937');
   expect(out).toContain('楼935');
-  expect(out.match(/书房与楼[0-9]+连通/g)).toHaveLength(2);
-  expect(out).toContain('楼937 › 书房与楼937连通');
+  expect(out.match(/与[^，。\n]+连通/g)).toHaveLength(2);
+  expect(out).toContain('楼937　位于城内，与楼937 › 书房连通');
   expect(get.mock.calls.length).toBeLessThan(scenes.length * 8);
 });
