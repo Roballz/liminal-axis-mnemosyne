@@ -2,7 +2,7 @@ import { engineActiveHere } from '@/api/settings';
 import { dailyInstalled, hostScope, syncDaily, preparePromptHistory } from '@/mnemosyne/bridge';
 import { getContext } from '@/st/context';
 import { handleGenerationIntercept } from './engine';
-import { refreshInjection } from './inject';
+import { refreshInjection, type SceneInjectionMemo } from './inject';
 import { runVectorRecall, shouldRecallForType, type RecallArchive } from './vector/recall';
 
 /** 宿主在组装提示词前 await；基础记忆同步不能依赖可选的向量召回。 */
@@ -14,6 +14,7 @@ export async function prepareGeneration(abort: (immediately: boolean) => void, t
     abort(true);
     return false;
   };
+  const memo: SceneInjectionMemo = {};
   let archive: RecallArchive | undefined;
   try {
     if (await handleGenerationIntercept(type, abort) || !sameChat()) return;
@@ -21,7 +22,7 @@ export async function prepareGeneration(abort: (immediately: boolean) => void, t
     if (engineActiveHere() && dailyInstalled()) {
       try {
         // swipe/重新生成会立即撤销摘要权限；不要抢在防抖归档完成前读取空槽。
-        archive = { view: await syncDaily() };
+        archive = { view: await syncDaily(memo) };
       } catch (error) {
         archive = { error };
         // 保持既有归档失败降级：不重用失效摘要，不把可选记忆故障变成生成硬阻塞。
@@ -41,7 +42,7 @@ export async function prepareGeneration(abort: (immediately: boolean) => void, t
     if (!sameChat()) return;
     // 同步成功时已经注入过。把原本紧随同步的重复刷新移到放行前，
     // 只按当前权限重建基础槽，绝不回填旧文本或重新授予 swipe 权限。
-    if (archive && engineActiveHere() && dailyInstalled()) refreshInjection();
+    if (archive && engineActiveHere() && dailyInstalled()) refreshInjection(memo);
   } catch (error) {
     if (!sameChat()) return;
     console.error('[柏宝书] 生成拦截器异常(放行本次生成)', error);

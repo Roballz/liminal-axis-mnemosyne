@@ -177,7 +177,7 @@ const buckets = computed(() => {
   const absent: MemNpc[] = [];
   const here = memory.state.location || '';
   const locPath = memory.state.locationPath;
-  const presence = createNpcPresenceClassifier(memory.scenes, here, locPath);
+  const presence = createNpcPresenceClassifier(memory.scenes, here, locPath, memory.npcs);
   for (const n of memory.npcs) {
     if (n.important) continue; // 主要角色单列,不进在场判定
     const p = presence(n);

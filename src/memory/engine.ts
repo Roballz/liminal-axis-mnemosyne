@@ -1184,6 +1184,12 @@ function applyLeafForFloor(
   const openPlansOrdered = stateBefore.plans.filter(p => p.status === 'open');
   // 生活小档案当前列表:顺序即提示词里的 d1/d2…,用于把 update/archive/remove 短序号翻译成稳定 id
   const storedDelta = finalizeDelta(delta, openPlansOrdered, stateBefore.lifeDetails);
+  // Only the actual replacement may inherit manual operations. Model output cannot
+  // supply ops, and a new swipe or deleted floor must never inherit these edits.
+  const manual = replaceLeaf?.delta?.scenes?.ops;
+  if (Array.isArray(manual) && manual.length && leafValid(chat[aiFloor])) {
+    (storedDelta.scenes ??= {}).ops = sourceSnapshot(manual) as typeof manual;
+  }
 
   // 时间起止:标签优先(与新剧情同源不漂移);标签缺的那端用 AI 补的 timeStart/timeEnd 兜底。
   const timeStart = tag.start || llmOptionalScalar(delta.timeStart) || undefined;
@@ -1244,7 +1250,7 @@ async function floorSummaryContext(chat: STMessage[], aiFloor: number, targets: 
   const persona = fetchUserPersona();
 
   const openPlansOrdered = stateBefore.plans.filter(p => p.status === 'open');
-  const presence = createNpcPresenceClassifier(stateBefore.scenes, stateBefore.state.location, stateBefore.state.locationPath);
+  const presence = createNpcPresenceClassifier(stateBefore.scenes, stateBefore.state.location, stateBefore.state.locationPath, stateBefore.npcs);
   const prompt = buildSummaryPrompt({
     user: ctx.name1,
     char: ctx.name2,

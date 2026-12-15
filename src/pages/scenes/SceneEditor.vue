@@ -1,36 +1,54 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, ref, toRaw } from 'vue';
 import Icon from '@/components/Icon.vue';
 import ModalMask from '@/components/ModalMask.vue';
 import { appendOpToLatestLeaf, buildSceneLocationIndex, sceneId } from '@/memory/apply';
 import { directions, positions, sceneRelations } from '@/memory/sceneMap';
 import { buildSceneOverviewDraft } from '@/memory/sceneContext';
+import { captureSceneTarget } from './editGuard';
+import { compareSceneDraft, refreshSceneInjection } from '@/memory/inject';
 import { memory } from '@/memory/store';
 import type { MemScene, SceneLinkDelta, SceneOp, SceneRelation } from '@/memory/types';
 import { toast } from '@/st/toast';
-import { getContext } from '@/st/context';
 import ScenePicker, { type PlaceOption } from './ScenePicker.vue';
 
 const props = defineProps<{ node?: MemScene; currentId: string }>();
 const emit = defineEmits<{ close: [] }>();
 const node = props.node;
-const scope = getContext()?.getCurrentChatId?.();
+const matchesTarget = captureSceneTarget(node);
+const originalText = node?.overview?.text ?? '';
+const originalEnabled = node?.overview?.enabled ?? false;
+const warn = (text: string) => toast(text, 'warning');
+
+// Recheck at both actions, never on keystrokes. Retain the input on a conflict.
+function stillEditing() {
+  if (!matchesTarget(node && byId.value.get(node.id))) {
+    warn('聊天、楼层或地点已变化。请先复制需要保留的文字，再重新打开编辑。');
+    return false;
+  }
+  return true;
+}
 const title = node ? '编辑地点' : '添加地点';
 const name = ref(node?.name ?? '');
 const parentId = ref(node?.parentId ?? props.currentId);
 const desc = ref(node?.desc ?? '');
 const position = ref(node?.position ?? '');
-const overviewEnabled = ref(node?.overview?.enabled ?? false);
-const overviewText = ref(node?.overview?.text ?? '');
+const overviewEnabled = ref(originalEnabled);
+const overviewText = ref(originalText);
 const overviewDraft = ref<string | null>(null);
+const comparison = ref<ReturnType<typeof compareSceneDraft>>();
+function compareDraft() {
+  if (node && overviewDraft.value && stillEditing()) comparison.value = compareSceneDraft(node.id, overviewDraft.value);
+}
 function makeOverviewDraft() {
-  if (!node || scope !== getContext()?.getCurrentChatId?.()) return;
-  const index = buildSceneLocationIndex(memory.scenes);
+  if (!node || !stillEditing()) return;
+  const index = buildSceneLocationIndex(toRaw(memory.scenes));
   const region = index.byId.get(node.id);
   if (!region) return;
+  comparison.value = undefined;
   overviewDraft.value = buildSceneOverviewDraft(index, region);
 }
-const original = node ? sceneRelations(memory.scenes, node.id) : new Map<string, SceneRelation>();
+const original = node ? sceneRelations(toRaw(memory.scenes), node.id) : new Map<string, SceneRelation>();
 const byId = computed(() => new Map(memory.scenes.map(s => [s.id, s])));
 const targets = computed<PlaceOption[]>(() => {
   const list = memory.scenes.filter(s => s.id !== node?.id).map(s => ({
@@ -66,10 +84,10 @@ function relation(row: ReturnType<typeof makeRow>): SceneRelation {
 }
 const valid = computed(() => name.value.trim() && (desc.value.trim() || (node && !node.desc)));
 function save() {
-  if (!valid.value) return;
-  const warn = (text: string) => toast(text, 'warning');
+  if (!valid.value || !stillEditing()) return;
+  if (name.value.trim() !== node?.name && name.value.includes('/')) return warn('地点名称不能包含半角 /，请改用全角 ／。');
   const parent = byId.value.get(parentId.value);
-  if (scope !== getContext()?.getCurrentChatId?.() || (node && !byId.value.has(node.id)) || (parentId.value && !parent)) {
+  if (parentId.value && !parent) {
     return warn('聊天或地点已变化，请重新打开编辑。');
   }
   const path = [...(parent?.path ?? []), name.value.trim()];
@@ -95,8 +113,7 @@ function save() {
     const target = byId.value.get(targetId);
     if (target) links.push({ to: target.path.join(' › '), targetId, remove: true });
   }
-  const overviewChanged = overviewEnabled.value !== (node?.overview?.enabled ?? false)
-    || overviewText.value !== (node?.overview?.text ?? '');
+  const overviewChanged = overviewEnabled.value !== originalEnabled || overviewText.value.trim() !== originalText;
   const patch = {
     ...(overviewChanged ? { overview: { enabled: overviewEnabled.value, text: overviewText.value.trim() } } : {}),
     ...(desc.value.trim() && desc.value.trim() !== node?.desc ? { desc: desc.value.trim() } : {}),
@@ -108,6 +125,7 @@ function save() {
   if (Object.keys(patch).length) ops.push({ op: node ? 'update' : 'add', path: node ? [...node.path] : path, ...patch });
   if (node && id !== node.id) ops.push({ op: 'reparent', node: [...node.path], newPath: path, followLocations: true });
   if (ops.length && !appendOpToLatestLeaf({ scenes: { ops } })) return warn('保存失败，请确认当前聊天已有有效摘要。');
+  if (ops.length) refreshSceneInjection();
   emit('close');
 }
 </script>
@@ -152,10 +170,14 @@ function save() {
           <template v-if="overviewDraft !== null">
             <p v-if="!overviewDraft">暂无可生成的地点或公开关系。</p>
             <template v-else>
+              <p>草稿 {{ overviewDraft.length }} 字，当前编辑框 {{ overviewText.length }} 字。可精简后再保存。</p>
+              <button v-if="!comparison" type="button" class="bbs-btn add" @click="compareDraft">比较当前地图注入长度</button>
+              <p v-else-if="comparison.changed">按当前位置计算，整张地图从 {{ comparison.before }} 字变为 {{ comparison.after }} 字。</p>
+              <p v-else>采用草稿后，当前位置的地图内容不变。</p>
               <textarea :value="overviewDraft" class="bbs-input" rows="4" readonly aria-label="地图总览草稿预览"></textarea>
               <button type="button" class="bbs-btn add" @click="overviewText = overviewDraft; overviewDraft = null">{{ overviewText.trim() ? '用草稿替换编辑框' : '把草稿填入编辑框' }}</button>
             </template>
-            <p>草稿只取结构化地点和公开关系，不复制自由描述，不带标为隐蔽或秘密的关系。确认后才填入，保存后才注入。</p>
+            <p>草稿只取结构化地点和公开关系，不复制自由描述，不带标为隐蔽或秘密的关系，但仍列出地点名。确认后才填入，保存后才注入。</p>
           </template>
         </template>
       </section>

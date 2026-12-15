@@ -145,10 +145,13 @@ export class SceneReplay {
   /** Only migrate unambiguous location references on an explicit user move. Free prose stays untouched. */
   followLocations(records: { location?: string }[], rootId: string) {
     const attached: [{ location?: string }, MemScene][] = [];
+    const root = this.byId.get(rootId);
     for (const record of records) {
       if (!record.location) continue;
       const place = this.names.match(record.location);
-      if (place && (place.id === rootId || place.id.startsWith(rootId + '/'))) attached.push([record, place]);
+      if (root && place && root.path.every((seg, i) => place.path[i]?.toLowerCase() === seg.toLowerCase())) {
+        attached.push([record, place]);
+      }
     }
     return () => {
       for (const [record, place] of attached) {

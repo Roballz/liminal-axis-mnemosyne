@@ -6,53 +6,53 @@ function side(value: string) {
   return value === '中央' ? value : value + (['上', '下'].includes(value) ? '方' : '侧');
 }
 
-export function describeRelation(a: string, b: string, link: SceneRelation) {
-  const facts: string[] = [];
-  if (link.dir) facts.push(`${b}在${a}${side(link.dir)}`);
-  const connected = link.rel?.includes('连通');
-  const single = connected && link.way && link.way !== '双向';
-  const detail = [link.kind !== '普通' && link.kind, link.via, link.condition, link.closed && '已封闭'].filter(Boolean);
-  if (link.rel && !single) facts.push(`${a}与${b}${link.rel}`);
-  if (single) {
-    if (link.rel === '相邻且连通') facts.push(`${a}与${b}相邻`);
-    const [start, end] = link.way === '反向' ? [b, a] : [a, b];
-    facts.push(`仅从${start}通往${end}`);
+/** Shared by the summary prompt, map and draft. The map already names the source in the row heading. */
+export function describeRelation(source: string, target: string, link: SceneRelation) {
+  const clause: string[] = [];
+  if (link.dir) clause.push(`${side(link.dir)}有${target}`);
+  if (link.rel?.includes('相邻')) clause.push(`与${target}相邻`);
+  const via = link.via ? (link.via.startsWith('经') ? link.via : '经' + link.via) : '';
+  if (link.rel?.includes('连通')) {
+    const route = link.way === '反向' ? `仅可从${target}${via}进入`
+      : link.way === '单向' ? `仅可${via}单向通往${target}`
+      : via ? `${via}通往${target}` : `与${target}连通`;
+    clause.push(link.closed ? `原${route}，现已封闭` : route);
   }
-  return facts.join('，') + (detail.length ? `（${detail.join('，')}）` : '');
+  // A route note on adjacency alone must not assert a connection.
+  const notes = [link.kind !== '普通' && link.kind, !link.rel?.includes('连通') && link.via, link.condition].filter(Boolean);
+  return source + clause.join('，') + (notes.length ? `（${notes.join('，')}）` : '');
 }
 
-// The map uses one subject per row. The summary editor keeps the explicit
-// two-endpoint description above, since its lines are not organized by subject.
+// An annotated edge has its own complete clause, so a secret direction or condition
+// cannot become public when another edge shares its direction or adjacency.
 function describeLocationRelations(relations: { name: string; link: SceneRelation }[]): string[] {
+  if (!relations.length) return [];
   const directions = new Map<string, string[]>();
   const adjacent: string[] = [];
-  const paths = new Map<string, { link: SceneRelation; names: string[] }>();
+  const groups = new Map<string, { link: SceneRelation; names: string[] }>();
   for (const { name, link } of relations) {
-    if (link.dir) {
-      const names = directions.get(link.dir) ?? [];
-      names.push(name);
-      directions.set(link.dir, names);
+    const kind = link.kind === '普通' ? undefined : link.kind;
+    const connected = link.rel?.includes('连通');
+    const separate = !!(kind || link.condition || link.closed || (!connected && link.via));
+    if (!separate) {
+      if (link.dir) {
+        const names = directions.get(link.dir) ?? [];
+        names.push(name);
+        directions.set(link.dir, names);
+      }
+      if (link.rel?.includes('相邻')) adjacent.push(name);
+      if (!connected) continue;
     }
-    if (link.rel?.includes('相邻')) adjacent.push(name);
-    if (link.rel?.includes('连通')) {
-      const key = JSON.stringify([link.way ?? '双向', link.kind ?? '普通', link.via ?? '', link.condition ?? '', !!link.closed]);
-      const path = paths.get(key) ?? { link, names: [] };
-      path.names.push(name);
-      paths.set(key, path);
-    }
+    const key = JSON.stringify([separate && link.dir, separate && link.rel, link.way ?? '双向',
+      kind, link.via, link.condition, !!link.closed]);
+    const group = groups.get(key) ?? { link: separate ? link : { ...link, dir: undefined, rel: '连通' }, names: [] };
+    group.names.push(name);
+    groups.set(key, group);
   }
   const facts = Array.from(directions, ([dir, names]) => `${side(dir)}有${names.join('、')}`);
   if (adjacent.length) facts.push(`与${adjacent.join('、')}相邻`);
-  for (const { link, names } of paths.values()) {
-    const to = names.join('、');
-    const kind = link.kind && link.kind !== '普通' ? link.kind : '';
-    const way = link.way === '单向' ? '仅本地可通往对方' : link.way === '反向' ? '仅对方可通往本地' : '';
-    const detail = [kind, link.via && `经${link.via}`, way, link.condition && `通行条件：${link.condition}`].filter(Boolean);
-    const suffix = detail.length ? `（${detail.join('，')}）` : '';
-    if (link.closed) facts.push(`与${to}之间的通路已封闭${suffix}`);
-    else if (!kind && !link.condition && link.via && !way) facts.push(`经${link.via}与${to}连通`);
-    else if (way) facts.push(`与${to}之间有单向通路${suffix}`);
-    else facts.push(`与${to}连通${suffix}`);
+  for (const { link, names } of groups.values()) {
+    facts.push(describeRelation('', names.join('、'), link));
   }
   return facts;
 }
@@ -100,14 +100,15 @@ function remoteDirectory(nodes: MemScene[], byId: Map<string, MemScene>, label: 
 }
 
 function inside(node: MemScene, region: MemScene): boolean {
-  return node.id === region.id || node.id.startsWith(region.id + '/');
+  return node.id === region.id || (node.path.length > region.path.length
+    && region.path.every((part, i) => part.toLowerCase() === node.path[i].toLowerCase()));
 }
 
 /** Draft from saved structured facts only; do not copy descriptions that may contain secrets. */
 export function buildSceneOverviewDraft(index: SceneLocationIndex, region: MemScene): string {
   const { byId, byParent } = index;
   const label = (node: MemScene) => index.names.label(node);
-  const relations = new Map<string, string[]>();
+  const relations = new Map<string, { name: string; link: SceneRelation }[]>();
   for (const source of byId.values()) {
     for (const edge of source.links ?? []) {
       if (edge.kind === '秘密' || edge.kind === '隐蔽') continue;
@@ -116,19 +117,16 @@ export function buildSceneOverviewDraft(index: SceneLocationIndex, region: MemSc
       const flip = !inside(source, region);
       const here = flip ? target : source;
       const there = flip ? source : target;
-      const facts = describeLocationRelations([{ name: label(there), link: flip ? reverseRelation(edge) : edge }]);
-      if (facts.length) {
-        const rows = relations.get(here.id) ?? [];
-        rows.push(...facts);
-        relations.set(here.id, rows);
-      }
+      const rows = relations.get(here.id) ?? [];
+      rows.push({ name: label(there), link: flip ? reverseRelation(edge) : edge });
+      relations.set(here.id, rows);
     }
   }
   const lines: string[] = [];
   const stack = [{ node: region, depth: 0 }];
   while (stack.length) {
     const { node, depth } = stack.pop()!;
-    const facts = relations.get(node.id) ?? [];
+    const facts = describeLocationRelations(relations.get(node.id) ?? []);
     const placement = depth && node.position ? side(node.position) : '';
     const detail = [...(placement ? [placement] : []), ...facts];
     if (depth || detail.length) lines.push(`${'  '.repeat(Math.max(0, depth - 1))}- ${node.name}${detail.length ? '：' + detail.join('，') : ''}`);
@@ -139,7 +137,8 @@ export function buildSceneOverviewDraft(index: SceneLocationIndex, region: MemSc
 }
 
 /** Linear scans of the current snapshot; never changes presence, storage, or the travel destination. */
-export function sceneContext(index: SceneLocationIndex, current: MemScene | null, recent: string): string {
+export function sceneContext(index: SceneLocationIndex, current: MemScene | null, recent: string,
+  preview?: { id: string; text: string }): string {
   const { byId, byName } = index;
   if (!byId.size) return '';
   const label = (node: MemScene, min = 1) => index.names.label(node, min);
@@ -154,7 +153,11 @@ export function sceneContext(index: SceneLocationIndex, current: MemScene | null
     focus.add(current.id);
     let node: MemScene | undefined = current;
     while (node && !detailed.has(node.id)) {
-      if (!overviewRegion && node.overview?.enabled && node.overview.text.trim()) overviewRegion = node;
+      if (!overviewRegion) {
+        if (preview?.id === node.id && preview.text.trim()) {
+          overviewRegion = { ...node, overview: { enabled: true, text: preview.text } };
+        } else if (node.overview?.enabled && node.overview.text.trim()) overviewRegion = node;
+      }
       detailed.add(node.id);
       local.add(node.id);
       node = byId.get(node.parentId);
@@ -227,7 +230,8 @@ export function sceneContext(index: SceneLocationIndex, current: MemScene | null
   }
   type Group = { names: string[]; rows: string[] };
   const nearby = new Map<string, Group>();
-  const remote: MemScene[] = [];
+  const remote: MemScene[] = [], outside: MemScene[] = [];
+  const root = current?.path[0]?.toLowerCase();
   function group(groups: Map<string, Group>, parent: string) {
     const entry = groups.get(parent) ?? { names: [], rows: [] };
     groups.set(parent, entry);
@@ -236,7 +240,7 @@ export function sceneContext(index: SceneLocationIndex, current: MemScene | null
   for (const s of byId.values()) {
     const hasDetail = detailed.has(s.id);
     const medium = local.has(s.id);
-    const facts = describeLocationRelations(related.get(s.id) ?? []);
+    const facts = related.has(s.id) ? describeLocationRelations(related.get(s.id)!) : [];
     const desc = hasDetail ? s.desc?.replace(/[\r\n]+/g, ' ').trim() : '';
     if (hasDetail || (medium && s.position) || facts.length) {
       const parent = byId.get(s.parentId);
@@ -248,7 +252,9 @@ export function sceneContext(index: SceneLocationIndex, current: MemScene | null
       else group(nearby, s.parentId).rows.push(row);
     } else if (!chain.has(s.id)) {
       if (medium) group(nearby, s.parentId).names.push(s.name);
-      else if (!overviewRegion || !inside(s, overviewRegion)) remote.push(s);
+      else if (!overviewRegion || !inside(s, overviewRegion)) {
+        (root && s.path[0].toLowerCase() !== root ? outside : remote).push(s);
+      }
     }
   }
   function section(title: string, groups: Map<string, Group>) {
@@ -264,10 +270,6 @@ export function sceneContext(index: SceneLocationIndex, current: MemScene | null
   section('所在区域与相关地点', nearby);
   // Keep the current top-level region's remaining directory together ahead of unrelated regions.
   // Reorder only name-only rows: do not promote them to local detail or expand their relations.
-  const rootName = current?.path[0];
-  const ordered = rootName
-    ? remote.filter(node => node.path[0] === rootName).concat(remote.filter(node => node.path[0] !== rootName))
-    : remote;
-  for (const row of remoteDirectory(ordered, byId, label)) lines.push(row);
+  for (const row of remoteDirectory(outside.length ? remote.concat(outside) : remote, byId, label)) lines.push(row);
   return lines.join('\n');
 }

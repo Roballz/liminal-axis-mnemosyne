@@ -1296,6 +1296,25 @@ describe.each([false, true])('手动 L0 直接保存（成功预览=%s）', prev
     expect(client.requestViaMainApi).toHaveBeenCalledOnce();
   });
 
+  it('同页重摘保留手动地图操作顺序，不复用模型生成的地点或把失效手稿发给模型', async () => {
+    const old = leaf(), other = { ...leaf(), id: 'other-page' };
+    other.delta.scenes = { add: [{ path: ['城', '别墅', '卧室'], desc: '朝南' }] };
+    old.delta.scenes = { add: [{ path: ['临时住所'], desc: '旧摘要建立' }], ops: [
+      { op: 'update', path: ['城', '别墅'], overview: { enabled: true, text: '用户原稿' } },
+      { op: 'reparent', node: ['城', '别墅'], newPath: ['城', '公馆'] },
+      { op: 'update', path: ['临时住所'], overview: { enabled: true, text: '可取回' } },
+    ] };
+    const chat = [message(false, { extra: { bbs_leaf: other } }), message(true), message(false, { extra: { bbs_leaf: old } })];
+    useChat(chat);
+    expect(await regenerateFloor(2)).toBe(true);
+    const saved = chat[2].extra!.bbs_leaf!.delta.scenes!;
+    expect(saved.ops).toEqual(old.delta.scenes.ops);
+    expect(saved.ops).not.toBe(old.delta.scenes.ops);
+    expect(saved.add).toBeUndefined();
+    expect(memory.scenes.find(s => s.name === '公馆')?.overview?.text).toBe('用户原稿');
+    expect(memory.sceneDrafts).toEqual([{ path: ['临时住所'], text: '可取回' }]);
+  });
+
   it('重摘直接替换且保留原 ID，已有足够 L0 也不额外触发总结', async () => {
     const old = leaf(), other = { ...leaf(), id: 'other-page' };
     const chat = [message(false, { extra: { bbs_leaf: other } }), message(true), message(false, { extra: { bbs_leaf: old } })];

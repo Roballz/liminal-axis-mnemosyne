@@ -1,12 +1,12 @@
 import { apiSettings, currentCharKey } from '@/api/settings';
 import { getContext, type STMessage } from '@/st/context';
 import { saveChatNow, scheduleChatSave, reportChatSaveError } from '@/st/chat-save';
-import { reactive } from 'vue';
+import { reactive, toRaw } from 'vue';
 import { deriveMemory, expandVarMacros, getLeaf, leafValid, mergeTemplates } from './apply';
 import { DerivedInputs } from './derived-inputs';
 import { isAiFloor, pendingAiFloors } from './engine';
 import { latestStoryTime } from './timeTag';
-import type { BaibaiMemory, LeafExtra, MemSummary, StoredDelta, VarTemplate, VarTier } from './types';
+import type { BaibaiMemory, LeafExtra, MemSummary, SceneOverview, StoredDelta, VarTemplate, VarTier } from './types';
 import { createEmptyMemory, MEMORY_KEY, MEMORY_VERSION, normalizeTemplate } from './types';
 
 /**
@@ -55,6 +55,22 @@ function optText(v: unknown): string | undefined {
 
 let derivedChat: STMessage[] | null | undefined;
 let derivedInputs = new DerivedInputs();
+let derivedTail: LeafExtra | undefined;
+
+/** The last visible operation changes no paths, summary text, links or other entities.
+ * Publish just those two fields. A later host render must verify its own inputs. */
+export function publishOverview(chat: STMessage[], index: number, leaf: LeafExtra, id: string, value: SceneOverview) {
+  if (chat !== derivedChat || derivedTail !== leaf || chat[index]?.extra?.bbs_leaf !== leaf
+    || typeof value.text !== 'string' || typeof value.enabled !== 'boolean') return false;
+  const at = toRaw(memory.scenes).findIndex(s => s.id === id);
+  if (at < 0) return false;
+  const node = memory.scenes[at];
+  node.overview = { text: value.text, enabled: value.enabled };
+  node.updatedAt = leaf.createdAt;
+  derivedInputs = new DerivedInputs();
+  derivedMeta.rev++;
+  return true;
+}
 
 /** 重放 chat 得到 state/items/plans,原地写回;显示通知可复用未变输入。 */
 export function recomputeDerived(onlyIfChanged = false): void {
@@ -85,6 +101,7 @@ export function recomputeDerived(onlyIfChanged = false): void {
   memory.items.splice(0, memory.items.length, ...d.items);
   memory.plans.splice(0, memory.plans.length, ...d.plans);
   memory.scenes.splice(0, memory.scenes.length, ...d.scenes);
+  memory.sceneDrafts = d.sceneDrafts;
   memory.npcs.splice(0, memory.npcs.length, ...d.npcs);
   memory.itemLog.splice(0, memory.itemLog.length, ...d.itemLog);
   memory.lifeDetails.splice(0, memory.lifeDetails.length, ...d.lifeDetails);
@@ -121,6 +138,8 @@ export function recomputeDerived(onlyIfChanged = false): void {
   derivedMeta.pendingFloors = chat ? pendingAiFloors(chat) : [];
   derivedMeta.rev++; // 通知外部视图(楼内面板)派生已刷新
   derivedChat = chat;
+  const tail = leaves.findLast(l => !l.stale);
+  derivedTail = tail && chat ? getLeaf(chat[tail.msgIndex]) : undefined;
   derivedInputs = proof; // Only a successfully published derived state may be reused.
 }
 

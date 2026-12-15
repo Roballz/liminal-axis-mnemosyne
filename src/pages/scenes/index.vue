@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import Icon from '@/components/Icon.vue';
 import SceneEditor from './SceneEditor.vue';
+import { captureSceneTarget } from './editGuard';
 import ConfirmDialog from '@/components/ConfirmDialog.vue';
 import SummaryOnlyNotice from '@/components/SummaryOnlyNotice.vue';
-import { buildSceneLocationIndex, findCurrentSceneId, removeScene, resolveSceneLocationId } from '@/memory/apply';
-import { buildTravelDraft } from '@/memory/inject';
+import { buildSceneLocationIndex, removeScene, resolveSceneLocationId } from '@/memory/apply';
+import { descendantCounts, mapLocation } from '@/memory/mapLocation';
+import { buildTravelDraft, refreshSceneInjection } from '@/memory/inject';
 import { derivedMeta, memory } from '@/memory/store';
 import { closeBook } from '@/state/ui';
 import { appendChatInput, getContext } from '@/st/context';
@@ -63,16 +65,24 @@ interface SceneRow {
   isCollapsed: boolean;
 }
 
-// 当前所在节点:与注入端共用 apply.findCurrentSceneId(优先权威 locationPath,否则收紧模糊匹配)。
-// 单一来源,保证场景页高亮 = 提示词里「当前所在」链,不再分叉。
+// One tree per published scene list. Toggling a row only changes visibility.
+const directory = computed(() => buildSceneLocationIndex(memory.scenes));
+const sortedChildren = computed(() => {
+  const ordered = new Map<string, MemScene[]>();
+  for (const [id, children] of directory.value.byParent) {
+    ordered.set(id, [...children].sort((a, b) => a.createdAt - b.createdAt || a.name.localeCompare(b.name)));
+  }
+  return ordered;
+});
+const totals = computed(() => descendantCounts(directory.value.byParent));
 const currentId = computed(() =>
-  findCurrentSceneId(memory.scenes, memory.state.location || '', memory.state.locationPath),
+  mapLocation(directory.value, memory.state.location || '', memory.state.locationPath)?.id ?? '',
 );
 
 // 当前所在的祖先脉络(含自身)id 集合
 const currentChain = computed(() => {
   const ids = new Set<string>();
-  const byId = new Map(memory.scenes.map(s => [s.id, s]));
+  const { byId } = directory.value;
   let cur = byId.get(currentId.value);
   const seen = new Set<string>();
   while (cur && !seen.has(cur.id)) {
@@ -101,16 +111,7 @@ watch(
 );
 
 const rows = computed<SceneRow[]>(() => {
-  const byParent = new Map<string, MemScene[]>();
-  for (const s of memory.scenes) {
-    const arr = byParent.get(s.parentId) ?? [];
-    arr.push(s);
-    byParent.set(s.parentId, arr);
-  }
-  for (const arr of byParent.values()) {
-    // 同级:当前脉络上的排前(让活动主干稳定靠上),再按创建序
-    arr.sort((a, b) => a.createdAt - b.createdAt || a.name.localeCompare(b.name));
-  }
+  const byParent = sortedChildren.value;
   const out: SceneRow[] = [];
   const walk = (parentId: string, depth: number) => {
     const children = byParent.get(parentId) ?? [];
@@ -138,7 +139,7 @@ const rows = computed<SceneRow[]>(() => {
 
 // 存放在某地点的物品:先解析到唯一 sceneId,避免子地点误挂到所有祖先/旁支。
 const sceneItems = computed(() => {
-  const index = buildSceneLocationIndex(memory.scenes);
+  const index = directory.value;
   const out = new Map<string, MemItem[]>();
   for (const item of memory.items) {
     if (item.carried !== false || !item.location) continue;
@@ -155,30 +156,24 @@ function itemsAt(node: MemScene) {
   return sceneItems.value.get(node.id) ?? [];
 }
 
-// 折叠时展示的后代地点数(整段子树,id 前缀匹配)
-function childCount(node: MemScene): string {
-  const prefix = `${node.id}/`;
-  const n = memory.scenes.filter(s => s.id.startsWith(prefix)).length;
-  return n ? `+${n}` : '';
-}
-
 const editing = ref<{ node?: MemScene } | null>(null);
 
 /* —— 删除确认(连带子级)—— */
 const removing = ref<MemScene | null>(null);
+let removalValid: ReturnType<typeof captureSceneTarget> | undefined;
 function askRemove(node: MemScene) {
+  removalValid = captureSceneTarget(node);
   removing.value = node;
 }
 function confirmRemove() {
-  if (removing.value) removeScene(removing.value.path);
+  const node = removing.value;
+  if (!node || !removalValid?.(directory.value.byId.get(node.id))) {
+    toast('聊天、楼层或地点已变化，请重新选择要删除的地点。', 'warning');
+  } else if (removeScene(node.path)) refreshSceneInjection();
+  removalValid = undefined;
   removing.value = null;
 }
-const removeChildCount = computed(() => {
-  const n = removing.value;
-  if (!n) return 0;
-  const prefix = `${n.id}/`;
-  return memory.scenes.filter(s => s.id.startsWith(prefix)).length;
-});
+const removeChildCount = computed(() => removing.value ? totals.value.get(removing.value.id) ?? 0 : 0);
 
 /* —— 前往地点:只生成草稿,不提前修改派生状态 —— */
 const traveling = ref<MemScene | null>(null);
@@ -214,6 +209,14 @@ function confirmTravel() {
     </div>
     <SummaryOnlyNotice subject="地点、场景层级与当前位置" />
 
+    <details v-if="memory.sceneDrafts.length" class="bbs-scene-drafts">
+      <summary>可取回的地图总览（{{ memory.sceneDrafts.length }}）</summary>
+      <p>原地点缺失或合并时有不同的总览。以下原稿仅供复制，不会注入。</p>
+      <label v-for="(draft, i) in memory.sceneDrafts" :key="i" class="bbs-modal-field">
+        {{ draft.path.join(' › ') }}
+        <textarea readonly rows="4" class="bbs-input" :value="draft.text"></textarea>
+      </label>
+    </details>
     <hr class="bbs-rule" />
 
     <TransitionGroup v-if="rows.length" tag="div" name="scene" class="bbs-scene-tree">
@@ -245,7 +248,7 @@ function confirmTravel() {
             <span class="bbs-scene-name">{{ r.node.name }}</span>
             <span v-if="r.node.position" class="bbs-scene-count">{{ r.node.position }}</span>
             <span v-if="r.isCurrent" class="bbs-scene-here"><Icon name="scenes" />所在</span>
-            <span v-else-if="r.isCollapsed" class="bbs-scene-count">{{ childCount(r.node) }}</span>
+            <span v-else-if="r.isCollapsed" class="bbs-scene-count">{{ '+' + totals.get(r.node.id) }}</span>
             <span class="bbs-scene-acts">
               <button v-if="!r.isCurrent" class="bbs-item-act" type="button" title="前往" @click.stop="askTravel(r.node)"><Icon name="navigate" /></button>
               <button class="bbs-item-act" type="button" title="编辑" @click.stop="editing = { node: r.node }"><Icon name="edit" /></button>
@@ -297,6 +300,9 @@ function confirmTravel() {
 </template>
 
 <style scoped>
+.bbs-scene-drafts { max-height: 38%; overflow: auto; flex-shrink: 0; color: var(--bbs-ink-muted); font-size: 13px; }
+.bbs-scene-drafts summary { cursor: pointer; }
+.bbs-scene-drafts textarea { width: 100%; }
 .bbs-page {
   height: 100%;
   display: flex;

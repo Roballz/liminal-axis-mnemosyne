@@ -36,6 +36,18 @@ test('先完成基础归档再召回，放行前按当前权限刷新一次', as
   expect(abort).not.toHaveBeenCalled();
 });
 
+test('地图计算仅在单轮同步和最后的权限刷新之间共享，续写沿用当前槽', async () => {
+  const abort = vi.fn();
+  for (const kind of ['normal', 'regenerate', 'swipe']) {
+    await prepareGeneration(abort, kind);
+    expect(mocks.sync.mock.lastCall![0]).toBe(mocks.refresh.mock.lastCall![0]);
+  }
+  expect(new Set(mocks.sync.mock.calls.map(call => call[0])).size).toBe(3);
+  await prepareGeneration(abort, 'continue');
+  expect(mocks.refresh).toHaveBeenCalledTimes(3);
+  expect(abort).not.toHaveBeenCalled();
+});
+
 test.each(['backlog', 'sync', 'history', 'recall'] as const)('在 %s 等待期间切聊天只中止旧生成，不触碰新聊天槽', async stage => {
   const pending = deferred(), abort = vi.fn(); mocks[stage].mockReturnValueOnce(pending.promise);
   const generation = prepareGeneration(abort, 'regenerate');

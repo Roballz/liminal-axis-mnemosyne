@@ -95,10 +95,8 @@ function deltaHasData(delta: StoredDelta): boolean {
 function encodeStateAsDelta(state: ReturnType<typeof deriveMemory>, leafId: string): StoredDelta {
   const delta: StoredDelta = {};
   if (state.state.time) delta.time = state.state.time;
-  if (state.state.location) {
-    delta.location = state.state.location;
-    if (state.state.locationPath?.length) delta.locationPath = state.state.locationPath;
-  }
+  if (state.state.location) delta.location = state.state.location;
+  if (state.state.locationPath?.length) delta.locationPath = [...state.state.locationPath];
   if (Object.values(state.protagonist).some(Boolean)) {
     delta.protagonist = { ...state.protagonist };
   }
@@ -232,13 +230,14 @@ export function computeCarryoverPlan(): CarryoverPlan {
   }
 
   const recap = renderHistoryNodes(selectHistoryNodesBefore(memory.summaries, chat, carryStart));
-  const seedDelta = encodeStateAsDelta(deriveMemory(chat, carryStart), 'preview');
+  const before = deriveMemory(chat, carryStart);
+  const seedDelta = encodeStateAsDelta(before, 'preview');
   return {
     carryStart,
     carryCount,
     aiCount,
     recapLen: recap.length,
-    hasData: chat.length > 0 && (carryCount > 0 || recap.length > 0 || deltaHasData(seedDelta)),
+    hasData: chat.length > 0 && (carryCount > 0 || recap.length > 0 || before.sceneDrafts.length > 0 || deltaHasData(seedDelta)),
   };
 }
 
@@ -295,7 +294,7 @@ export async function createNewChatWithCarryover(): Promise<boolean> {
     carryMessages.push(sanitizeCarryMessage(m, detailIds));
   }
 
-  if (!mergedSummary && !carryMessages.length && !deltaHasData(seedDelta)) {
+  if (!mergedSummary && !carryMessages.length && !stateBefore.sceneDrafts.length && !deltaHasData(seedDelta)) {
     toast('当前对话没有可携带的数据', 'warning');
     return false;
   }
@@ -359,6 +358,7 @@ export async function createNewChatWithCarryover(): Promise<boolean> {
       id: seedLeafId,
       text: mergedSummary,
       delta: seedDelta,
+      ...(stateBefore.sceneDrafts.length ? { sceneDraftsV1: stateBefore.sceneDrafts } : {}),
       timeEnd: seedTime || undefined,
       timeStart: seedTime || undefined,
       createdAt: Date.now(),

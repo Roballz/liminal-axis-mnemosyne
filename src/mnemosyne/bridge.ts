@@ -28,7 +28,7 @@ import { getLeaf, leafValid } from '@/memory/apply';
 import { apiSettings } from '@/api/settings';
 import { isAiFloor, resolveKeepStart } from '@/memory/engine';
 import { clearRecallInjection } from '@/memory/vector/recall';
-import { refreshInjection } from '@/memory/inject';
+import { refreshInjection, type SceneInjectionMemo } from '@/memory/inject';
 import { activeLibrary, libraryActivationGeneration, libraryWriteStamp, ACTIVE_KEY } from './db';
 import {
     capture,
@@ -627,14 +627,14 @@ export function serializeDailyActivation<T>(action: () => Promise<T>): Promise<T
     return job;
 }
 
-export async function syncDaily(): Promise<CapturedView> {
-    return syncDailyGuarded(() => true);
+export async function syncDaily(memo?: SceneInjectionMemo): Promise<CapturedView> {
+    return syncDailyGuarded(() => true, undefined, memo);
 }
 /** Automatic notifications may wait behind a writer; check their binding again
  * when they actually start. Direct user/request-time sync keeps its own barrier. */
 async function syncDailyGuarded(isActive: () => boolean, confirmation?: {
     item: UnarchivedSummary; view: CapturedView; open(): boolean;
-}): Promise<CapturedView> {
+}, memo?: SceneInjectionMemo): Promise<CapturedView> {
     let confirmationStarted = false, confirmationSaved = false;
     const job = serial
         .catch(() => {})
@@ -688,7 +688,7 @@ async function syncDailyGuarded(isActive: () => boolean, confirmation?: {
                         summaries: cache.view.memories.length,
                         review: cache.reviewCount,
                     });
-                    if (installed) refreshInjection();
+                    if (installed) refreshInjection(memo);
                     return cache.view;
                 }
             }
@@ -1002,7 +1002,7 @@ async function syncDailyGuarded(isActive: () => boolean, confirmation?: {
                 error: '',
                 revision: dailyState.revision + 1,
             });
-            if (installed) refreshInjection();
+            if (installed) refreshInjection(memo);
             return view;
         });
     serial = job;

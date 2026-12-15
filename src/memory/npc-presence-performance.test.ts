@@ -109,7 +109,27 @@ it('uses one shared NPC index in the real state-injection batch', () => {
   const withoutNpcs = countMaps(buildStateInjectionText);
   memory.npcs = Array.from({ length: 10 }, (_, i) => ({ ...npc(memory.state.location), id: `npc:${i}`, name: `角色${i}` }));
   const withNpcs = countMaps(buildStateInjectionText);
-  expect(withNpcs.sceneMaps - withoutNpcs.sceneMaps).toBe(1);
-  expect(withNpcs.sceneEntries - withoutNpcs.sceneEntries).toBe(50);
+  expect(withNpcs.sceneMaps).toBe(1);
+  expect(withNpcs.sceneMaps).toBe(withoutNpcs.sceneMaps);
+  expect(withNpcs.sceneEntries).toBe(withoutNpcs.sceneEntries);
   for (const n of memory.npcs) expect(withNpcs.value).toContain(n.name);
+});
+
+it('批量定位与旧逻辑逐个对照，重名、子串、自由文本、重复位置和随行保留相同分档', () => {
+  const scenes = [scene('城'), scene('城', '东楼'), scene('城', '东楼', '房间'), scene('城', '东楼', '厨房'),
+    scene('城', '西楼'), scene('城', '西楼', '房间'), scene('树屋🌲', 'A-101'), scene('城', '东楼', '厨房', '窗边')];
+  const npcs = ['', '房间', '房间', ' 西楼 ', '城西楼房间', '楼房', '城', '城外', '厨', '🌲', 'A-1', '窗边的椅子',
+    '未知营地', '树屋🌲A-101', '西楼 › 房间', '城东楼厨'].map(s => npc(s)).concat(npc('窗边', true));
+  for (const here of ['', '树屋🌲A-101', '未知营地', '房间']) {
+    for (const path of [undefined, ['城', '西楼', '房间'], ['城', '东楼', '厨房', '床'], ['无']]) {
+      const expected = npcs.map(n => previousPresence(n, scenes, here, path));
+      expect(npcs.map(createNpcPresenceClassifier(scenes, here, path, npcs))).toEqual(expected);
+    }
+  }
+  const probes = scenes.map(s => vi.spyOn(s.path, 'join'));
+  npcs.map(createNpcPresenceClassifier(scenes, '厨房', ['城', '东楼', '厨房'], npcs));
+  for (const probe of probes) {
+    expect(probe.mock.calls.length).toBeLessThanOrEqual(1);
+    probe.mockRestore();
+  }
 });

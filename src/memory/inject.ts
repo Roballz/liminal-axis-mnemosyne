@@ -1,4 +1,5 @@
 import { toRaw } from 'vue';
+import { mapLocation } from './mapLocation';
 import { sceneContext } from './sceneContext';
 import { summaryPermission, promptState } from '@/mnemosyne/bridge';
 /**
@@ -21,7 +22,7 @@ import { fmtItems, fmtPlans, fmtResolvedPlans, renderVarsState, selectRecentReso
 import { fmtLifeDetail } from './lifeDetails';
 import { itemInjectionMode } from './items';
 import { fmtNpcAffinity, fmtNpcTiesContext, NPC_AFFINITY_BRIEFING } from './npcRelations';
-import { memory } from './store';
+import { derivedMeta, memory } from './store';
 import { compactTimeLabel, formatRange, latestStoryTime, splitTimeLabel, timeTagPrompt } from './timeTag';
 import { relativeTimeLabel, weekdayLabel, ageDisplay, calculateRelativeDays } from './timeRel';
 import { selectViewNodes, selectLifeDetailsForInjection, type ViewNode } from './select';
@@ -296,7 +297,18 @@ function sceneView(scenes: MemScene[], here: string, locationPath: string[] | un
   const index = buildSceneLocationIndex(scenes);
   const id = findCurrentSceneIdWithIndex(scenes, here, locationPath, index.byId);
   const current = index.byId.get(id) ?? null;
-  return { scenes, here, index, current, recent, map: sceneContext(index, current, recent) };
+  const display = mapLocation(index, here, locationPath);
+  return { scenes, here, locationPath, index, current, recent, map: sceneContext(index, display, recent) };
+}
+
+/** Explicit preview only. Use the same location, recent mentions and nested overview precedence. */
+export function compareSceneDraft(id: string, text: string) {
+  const index = buildSceneLocationIndex(toRaw(memory.scenes));
+  const current = mapLocation(index, memory.state.location, memory.state.locationPath);
+  const recent = recentContextText();
+  const before = sceneContext(index, current, recent);
+  const after = sceneContext(index, current, recent, { id, text });
+  return { before: before.length, after: after.length, changed: before !== after };
 }
 
 function oneLine(s: string | undefined): string {
@@ -356,9 +368,9 @@ function relationHead(relation: string | undefined): string {
  * **性别在所有档都发**(包括不在场),防 AI 搞错性别;关系的**称谓头**同理(把亲哥写成陌生人同级严重)。
  * 年龄按锚点+当前故事时间(now)推算后注入,时间跳跃自动长岁。无 NPC 返回空串。
  */
-function fmtNpcContext(npcs: MemNpc[], scenes: MemScene[], here: string, locationPath: string[] | undefined, now: string): string {
+function fmtNpcContext(npcs: MemNpc[], view: ReturnType<typeof sceneView>, now: string): string {
   if (!npcs.length) return '';
-  const presence = createNpcPresenceClassifier(scenes, here, locationPath);
+  const presence = createNpcPresenceClassifier(view.scenes, view.here, view.locationPath, npcs.filter(n => !n.important), view);
   const main: MemNpc[] = [];
   const present: MemNpc[] = [];
   const nearby: MemNpc[] = [];
@@ -493,7 +505,7 @@ export function buildTravelDraft(target: MemScene): string {
   if (view.map) blocks.push(view.map);
   blocks.push(...fmtItemContext(memory.items, view));
 
-  const npcBlock = fmtNpcContext(memory.npcs, memory.scenes, here, locationPath, memory.state.time);
+  const npcBlock = fmtNpcContext(toRaw(memory.npcs), view, memory.state.time);
   if (npcBlock) blocks.push(`NPC名册:\n${npcBlock}`);
 
   return [
@@ -502,8 +514,30 @@ export function buildTravelDraft(target: MemScene): string {
   ].join('\n\n');
 }
 
-/** 组合当前结构化状态注入文本;无有意义状态时返回空串。 */
-export function buildStateInjectionText(): string {
+/** Owned by one prepareGeneration call. No history, item visibility or permission is cached. */
+export type SceneInjectionMemo = {
+  last?: { inputs: unknown[]; view: ReturnType<typeof sceneView>; npcBlock: string };
+};
+
+function sceneBlocks(recent: string, npcsOn: boolean, memo?: SceneInjectionMemo) {
+  const { location: here, locationPath: path, time } = memory.state;
+  let inputs: unknown[] | undefined;
+  if (memo) {
+    const ctx = getContext(), tail = ctx?.chat?.at(-1);
+    // A replay (including an overview-only save) publishes a new revision.
+    inputs = [ctx?.chat, ctx?.getCurrentChatId?.(), ctx?.characterId, ctx?.groupId, tail, tail?.swipe_id,
+      derivedMeta.rev, memory.scenes, memory.npcs, here, JSON.stringify(path), time, recent, npcsOn, apiSettings.injection.npcAffinity];
+    const last = memo.last;
+    if (last && inputs.every((v, i) => v === last.inputs[i])) return last;
+  }
+  const view = sceneView(memory.scenes, here || '', path, recent);
+  const npcBlock = npcsOn ? fmtNpcContext(toRaw(memory.npcs), view, time) : '';
+  if (memo && inputs) memo.last = { inputs, view, npcBlock };
+  return { view, npcBlock };
+}
+
+/** 组合当前结构化状态注入文本，无有意义状态时返回空串。 */
+export function buildStateInjectionText(memo?: SceneInjectionMemo): string {
   // 仅摘要模式保留内部状态供副 API、页面和公开查询使用,主模型只接收剧情摘要。
   if (apiSettings.summaryOnlyMode) return '';
 
@@ -552,21 +586,14 @@ export function buildStateInjectionText(): string {
     if (protagonistBlock) st.push(`[主角当前状态]\n${protagonistBlock}`);
   }
 
-  const here = memory.state.location || '';
-  const locPath = memory.state.locationPath;
   if (scenesOn) {
-    const view = sceneView(memory.scenes, here, locPath, recent);
+    const { view, npcBlock } = sceneBlocks(recent, npcsOn, memo);
     if (view.map) st.push(view.map);
     if (itemsOn) st.push(...fmtItemContext(memory.items, view));
+    if (npcBlock) st.push(`NPC名册:\n${npcBlock}`);
   }
   // 注:近期物品变动不在此注入。改为摘要后写进对应楼层正文 </bbs_end> 之后(见 engine.ts),
   // 窗口内全文楼层天然可见、滚出窗口自然消失 —— 符合「物品变动只在那段时间有用」的取舍。
-
-  // NPC 名册四档:在场发全量;同区域发名+身份+性格+所在地;不在场只发名+身份。NPC 越多省得越多。
-  if (npcsOn) {
-    const npcBlock = fmtNpcContext(memory.npcs, memory.scenes, here, locPath, memory.state.time);
-    if (npcBlock) st.push(`NPC名册:\n${npcBlock}`);
-  }
 
   const openPlans = memory.plans
     .filter(p => p.status === 'open')
@@ -637,7 +664,7 @@ export function estimateInjectionTokenBreakdown(): { summary: number; other: num
 }
 
 /** 把当前记忆刷新到 ST 的扩展提示槽。ST 未就绪/旧版无此 API 时静默跳过。 */
-export function refreshInjection(): void {
+export function refreshInjection(memo?: SceneInjectionMemo): void {
   // 引擎在此聊天不生效(总开关关 / 当前角色被排除):清掉已注入的槽。
   // 用 clearInjection 而非直接 return —— 切到被排除角色时必须抹掉上个聊天残留的注入。
   if (!engineActiveHere()) {
@@ -650,9 +677,17 @@ export function refreshInjection(): void {
   const stateDepth = resolveStateInjectionDepth(ctx?.chat ?? null);
   fn(LEGACY_INJECT_KEY, '', IN_CHAT, STATE_INJECT_DEPTH_BEFORE_LATEST_AI, false, ROLE_SYSTEM, null);
   fn(HISTORY_INJECT_KEY, buildHistoryInjectionText(), IN_CHAT, HISTORY_INJECT_DEPTH, false, ROLE_SYSTEM, null);
-  fn(STATE_INJECT_KEY, buildStateInjectionText(), IN_CHAT, stateDepth, false, ROLE_SYSTEM, null);
+  fn(STATE_INJECT_KEY, buildStateInjectionText(memo), IN_CHAT, stateDepth, false, ROLE_SYSTEM, null);
   // 时间标签固定提示词:跟随自动摘要开关注入主对话,关闭时注入空串(等于清除)
   fn(TIMETAG_INJECT_KEY, apiSettings.autoSummaryEnabled ? timeTagPrompt() : '', IN_CHAT, TIMETAG_INJECT_DEPTH, false, ROLE_SYSTEM, null);
+}
+
+/** Manual map edits affect only the state slot. Keep the history permission check
+ * and the final pre-generation refresh independent of this UI change. */
+export function refreshSceneInjection() {
+  const ctx = getContext();
+  if (!ctx?.setExtensionPrompt || !engineActiveHere() || !apiSettings.injection.scenes || apiSettings.summaryOnlyMode) return;
+  ctx.setExtensionPrompt(STATE_INJECT_KEY, buildStateInjectionText(), IN_CHAT, resolveStateInjectionDepth(ctx.chat), false, ROLE_SYSTEM, null);
 }
 
 /** 清除注入(注入空串)。切到无记忆的聊天时由 refreshInjection 自动完成,此处供显式调用。 */

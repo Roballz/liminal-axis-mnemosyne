@@ -137,18 +137,19 @@ export function normalizeTemplate(raw: unknown): VarTemplate {
   return { json, meaning, rule };
 }
 
+/** 手动地图正文。冲突或失去原地点的手稿仅供取回，不参与注入。 */
+export interface SceneOverview {
+  enabled: boolean;
+  text: string;
+}
+export interface SceneDraft { path: string[]; text: string }
+
 /**
  * 场景 / 地点(派生产物,不持久化)。
  * 纯地理层级:地点 ∈ 上级区域,用确定性 id 串成嵌套树(删/陈旧叶子→delta 不重放→树自动回退)。
  * id 确定性:`scene:${规范化路径,'/'分隔}`,故同一路径每次重放得同一 id、手动 op 可稳定引用。
  * 改某级名字 = 换 id(用 remove 旧 + add 新表达,见 apply.renameScene)。
  */
-/** User-authored regional map; never written by the summary model. */
-export interface SceneOverview {
-  enabled: boolean;
-  text: string;
-}
-
 export interface MemScene {
   id: string;
   /** 本级地名(路径最后一段原文) */
@@ -354,6 +355,8 @@ export interface LeafExtra {
    * collectLeaves 据此跳过它。
    */
   seed?: boolean;
+  /** 仅携带新聊天种子使用。普通聊天从有效楼层重新派生。 */
+  sceneDraftsV1?: SceneDraft[];
   /** 叶子结构版本 */
   v: 1;
 }
@@ -487,6 +490,7 @@ export interface BaibaiMemory {
   plans: MemPlan[];
   /** 派生缓存:走过的地点(地理嵌套树,从叶子 delta 重放) */
   scenes: MemScene[];
+  sceneDrafts: SceneDraft[];
   /** 派生缓存:登场过的 NPC(从叶子 delta 重放) */
   npcs: MemNpc[];
   /** 派生缓存:近期物品变动日志(重放时产出,只留最近若干条) */
@@ -510,6 +514,7 @@ export function createEmptyMemory(): BaibaiMemory {
     plans: [],
     lifeDetails: [],
     scenes: [],
+    sceneDrafts: [],
     npcs: [],
     itemLog: [],
     varTemplates: { global: { json: {}, meaning: '', rule: '' }, char: { json: {}, meaning: '', rule: '' }, chat: { json: {}, meaning: '', rule: '' } },
