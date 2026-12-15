@@ -1,3 +1,5 @@
+import { toRaw } from 'vue';
+import { sceneContext } from './sceneContext';
 import { summaryPermission, promptState } from '@/mnemosyne/bridge';
 /**
  * 把记忆注入回主对话上下文。
@@ -14,7 +16,7 @@ import { summaryPermission, promptState } from '@/mnemosyne/bridge';
 import { apiSettings, engineActiveHere } from '@/api/settings';
 import type { STMessage } from '@/st/context';
 import { getContext } from '@/st/context';
-import { buildSceneLocationIndex, createNpcPresenceClassifier, findCurrentSceneId, getLeaf, itemReachableAtScene, leafValid } from './apply';
+import { buildSceneLocationIndex, createNpcPresenceClassifier, findCurrentSceneIdWithIndex, getLeaf, itemReachableAtScene, leafValid } from './apply';
 import { fmtItems, fmtPlans, fmtResolvedPlans, renderVarsState, selectRecentResolvedPlans, MEMORY_BRIEFING_NOTE, MEMORY_BRIEFING_END } from './prompts';
 import { fmtLifeDetail } from './lifeDetails';
 import { itemInjectionMode } from './items';
@@ -288,67 +290,15 @@ export function buildHistoryInjectionText(): string {
   return `${MEMORY_BRIEFING_NOTE}\n[历史剧情摘要]\n${renderHistoryNodesWithRelative(sums, latestStoryTime(chat))}\n${MEMORY_BRIEFING_END}`;
 }
 
-/**
- * 在场景树里定位「当前节点」:优先 AI 给的权威 locationPath,否则按 here 收紧模糊匹配。
- * 与场景页共用 apply.findCurrentSceneId(单一来源,杜绝页面/注入分叉),这里再把 id 解析回节点。
- * 找不到返回 null(退回纯字符串行为)。
- */
-function findCurrentScene(scenes: MemScene[], here: string, locationPath?: string[]): MemScene | null {
-  const id = findCurrentSceneId(scenes, here, locationPath);
-  if (!id) return null;
-  return scenes.find(s => s.id === id) ?? null;
+function sceneView(scenes: MemScene[], here: string, locationPath: string[] | undefined, recent: string) {
+  // Synchronous read only. Avoid proxy traps on each nested segment in the same snapshot.
+  scenes = toRaw(scenes);
+  const index = buildSceneLocationIndex(scenes);
+  const id = findCurrentSceneIdWithIndex(scenes, here, locationPath, index.byId);
+  const current = index.byId.get(id) ?? null;
+  return { scenes, here, index, current, recent, map: sceneContext(index, current, recent) };
 }
 
-/** 回溯祖先链(由粗到细,含当前节点本身)。 */
-function sceneChain(scenes: MemScene[], node: MemScene | null): MemScene[] {
-  if (!node) return [];
-  const byId = new Map(scenes.map(s => [s.id, s]));
-  const chain: MemScene[] = [];
-  let cur: MemScene | undefined = node;
-  const seen = new Set<string>();
-  while (cur && !seen.has(cur.id)) {
-    seen.add(cur.id);
-    chain.unshift(cur);
-    cur = cur.parentId ? byId.get(cur.parentId) : undefined;
-  }
-  return chain;
-}
-
-/**
- * 渲染场景注入块(分三档省 token):
- *  - 当前地点 + 祖先链:逐级「名称(描述)」详细。
- *  - 其他去过的地点:仅列名称(完整路径名),帮 AI 复用既有命名、避免重复记录。
- * 无场景数据返回空串。
- */
-function fmtSceneContext(scenes: MemScene[], here: string, locationPath?: string[]): string {
-  if (!scenes.length) return '';
-  const current = findCurrentScene(scenes, here, locationPath);
-  const chain = sceneChain(scenes, current);
-  const chainIds = new Set(chain.map(s => s.id));
-
-  const lines: string[] = [];
-  if (chain.length) {
-    const detailed = chain
-      .map(n => (oneLine(n.desc) ? `${n.name}(${oneLine(n.desc)})` : n.name))
-      .join(' › ');
-    lines.push(`当前所在(由大到小):${detailed}`);
-  }
-  // 其他地点:仅名称(用完整路径表达层级),排除已在祖先链里详述的
-  const others = scenes
-    .filter(s => !chainIds.has(s.id))
-    .map(s => s.path.join(' › '));
-  if (others.length) {
-    lines.push(`其他已知地点(仅名称,勿重复记录):\n${others.map(o => `  - ${o}`).join('\n')}`);
-  }
-  return lines.join('\n');
-}
-
-/**
- * 单行化:把值里的换行/回车折叠成空格。
- * NPC 名册是「一个角色一行、字段用 ;/—— 拼接」的格式,值内含换行会把一条信息拆成多行、
- * 后续行丢掉「  - 」前缀,破坏注入结构、误导 AI。故所有内联字段渲染前都过此函数。
- * (UI 里字段可软换行显示,但注入必须压平——trim 只去首尾,拦不住中间换行。)
- */
 function oneLine(s: string | undefined): string {
   return (s ?? '').replace(/\s*[\r\n]+\s*/g, ' ').trim();
 }
@@ -501,12 +451,11 @@ function fmtNpcContext(npcs: MemNpc[], scenes: MemScene[], here: string, locatio
  * 渲染指定地点视角下的物品上下文。
  * 正常状态注入与「前往地点」草稿共用这一入口，确保寄存物品的可达判定不会分叉。
  */
-function fmtItemContext(items: MemItem[], scenes: MemScene[], here: string, locationPath?: string[]): string[] {
-  const current = findCurrentScene(scenes, here, locationPath);
-  const sceneIndex = buildSceneLocationIndex(scenes);
+function fmtItemContext(items: MemItem[], view: ReturnType<typeof sceneView>): string[] {
+  const { scenes, here, current, index: sceneIndex, recent: context } = view;
   const reachable: MemItem[] = [];
   const elsewhere: MemItem[] = [];
-  const context = recentContextText();
+
 
   for (const item of items) {
     const mode = itemInjectionMode(item, context);
@@ -540,9 +489,9 @@ export function buildTravelDraft(target: MemScene): string {
   const destination = target.path.join(' › ');
   const blocks: string[] = [];
 
-  const sceneBlock = fmtSceneContext(memory.scenes, here, locationPath);
-  if (sceneBlock) blocks.push(`地点记忆:\n${sceneBlock}`);
-  blocks.push(...fmtItemContext(memory.items, memory.scenes, here, locationPath));
+  const view = sceneView(memory.scenes, here, locationPath, recentContextText());
+  if (view.map) blocks.push(view.map);
+  blocks.push(...fmtItemContext(memory.items, view));
 
   const npcBlock = fmtNpcContext(memory.npcs, memory.scenes, here, locationPath, memory.state.time);
   if (npcBlock) blocks.push(`NPC名册:\n${npcBlock}`);
@@ -586,10 +535,11 @@ export function buildStateInjectionText(): string {
     st.push(`[当前互动局势]\n${bits.join('\n')}`);
   }
 
+  const recent = (scenesOn && memory.scenes.length) || itemsOn || (inj.lifeDetails && memory.lifeDetails.length) ? recentContextText() : '';
   // 生活小档案:置顶常驻 + 关键词触发的时效/沉降层。「记住 ≠ 每回合必提」——没命中就不出现。
   // 记录始终开启(无开关);这里 injection.lifeDetails 只管「注入」。
   if (inj.lifeDetails && memory.lifeDetails.length) {
-    const picked = selectLifeDetailsForInjection(memory.lifeDetails, recentContextText(), memory.state.time, calculateRelativeDays);
+    const picked = selectLifeDetailsForInjection(memory.lifeDetails, recent, memory.state.time, calculateRelativeDays);
     if (picked.length) {
       const lines = picked.map(d => `- ${oneLine(fmtLifeDetail(d, getContext()?.name1?.trim() || '主角'))}`);
       st.push(`[生活小档案·按人物]\n${lines.join('\n')}\n(每条仅属于姓名标明的人,不可混用给主角或其他角色;仅在与当前对话自然相关时参考,不要逐条复述或刻意提及,用不上就忽略。档案存在不代表其他角色已知这些细节,仍遵守剧情视角)`);
@@ -604,15 +554,11 @@ export function buildStateInjectionText(): string {
 
   const here = memory.state.location || '';
   const locPath = memory.state.locationPath;
-  // 场景树:当前地点 + 祖先链(详细) + 其他地点(仅名称)。祖先链同时用于物品/NPC 可达判定。
   if (scenesOn) {
-    const sceneBlock = fmtSceneContext(memory.scenes, here, locPath);
-    if (sceneBlock) st.push(`地点记忆:\n${sceneBlock}`);
+    const view = sceneView(memory.scenes, here, locPath, recent);
+    if (view.map) st.push(view.map);
+    if (itemsOn) st.push(...fmtItemContext(memory.items, view));
   }
-
-  // 物品分两组省 token:可达(随身 / 存放地落在当前地点或其祖先链)发全量(名+量+描述);
-  // 他处寄存的只发名+数量(砍掉描述这个大头),既省 token 又不至于让主模型以为东西没了。
-  if (itemsOn) st.push(...fmtItemContext(memory.items, memory.scenes, here, locPath));
   // 注:近期物品变动不在此注入。改为摘要后写进对应楼层正文 </bbs_end> 之后(见 engine.ts),
   // 窗口内全文楼层天然可见、滚出窗口自然消失 —— 符合「物品变动只在那段时间有用」的取舍。
 

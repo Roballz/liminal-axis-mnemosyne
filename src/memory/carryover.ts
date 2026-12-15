@@ -146,6 +146,8 @@ function encodeStateAsDelta(state: ReturnType<typeof deriveMemory>, leafId: stri
         .map(s => ({
           path: [...s.path],
           desc: s.desc,
+          position: s.position,
+          links: s.links?.map(link => ({ ...link })),
         })),
     };
   }

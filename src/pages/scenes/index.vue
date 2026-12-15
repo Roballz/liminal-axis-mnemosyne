@@ -1,23 +1,19 @@
 <script setup lang="ts">
 import Icon from '@/components/Icon.vue';
-import BbsSelect from '@/components/BbsSelect.vue';
+import SceneEditor from './SceneEditor.vue';
 import ConfirmDialog from '@/components/ConfirmDialog.vue';
-import ModalMask from '@/components/ModalMask.vue';
 import SummaryOnlyNotice from '@/components/SummaryOnlyNotice.vue';
-import { buildSceneLocationIndex, editSceneDesc, findCurrentSceneId, removeScene, reparentScene, resolveSceneLocationId, sceneId, upsertScene } from '@/memory/apply';
+import { buildSceneLocationIndex, findCurrentSceneId, removeScene, resolveSceneLocationId } from '@/memory/apply';
 import { buildTravelDraft } from '@/memory/inject';
 import { derivedMeta, memory } from '@/memory/store';
 import { closeBook } from '@/state/ui';
 import { appendChatInput, getContext } from '@/st/context';
 import { toast } from '@/st/toast';
 import type { MemItem, MemScene } from '@/memory/types';
-import { computed, nextTick, ref, watch } from 'vue';
+import { computed, ref, watch } from 'vue';
 
 // 场景是从叶子摘要重放出的派生数据,手动操作写入「最新一条有效叶子」;无有效叶子时无处挂载。
 const hasLeaf = computed(() => derivedMeta.hasLeaf);
-
-// 触屏判定:跳过弹窗自动聚焦(移动端自动聚焦会弹输入法挡界面),与摘要页一致。
-const isTouch = typeof window !== 'undefined' && window.matchMedia?.('(hover: none)').matches;
 
 /* —— 折叠状态:纯本机 UI 态,按聊天分桶存 localStorage(切走再回保持) —— */
 const COLLAPSE_KEY = 'bbs.scenes.collapsed.v1';
@@ -166,112 +162,7 @@ function childCount(node: MemScene): string {
   return n ? `+${n}` : '';
 }
 
-/** 上级地点下拉选项:全部节点按完整路径排序(父先于子),depth 决定缩进前缀。不受折叠影响。 */
-const sceneOptions = computed(() =>
-  [...memory.scenes]
-    .sort((a, b) => a.path.join('/').localeCompare(b.path.join('/')))
-    .map(s => ({ id: s.id, name: s.name, depth: s.path.length - 1 })),
-);
-
-/** 转成 BbsSelect 选项:层级仍用全角空格缩进(自绘菜单里同样保留前导空白,不像 HTML 会折叠) */
-function parentOptions(list: { id: string; name: string; depth: number }[]) {
-  return [
-    { value: '', label: '（顶级地点）' },
-    ...list.map(o => ({ value: o.id, label: '　'.repeat(o.depth) + o.name })),
-  ];
-}
-
-/* —— 新增地点(弹窗):选上级(已有路径 / 顶级)+ 填新名 + 描述 —— */
-const composerOpen = ref(false);
-const newParentId = ref(''); // 选中的上级 id;'' = 顶级
-const newName = ref('');
-const newDesc = ref('');
-const nameInput = ref<HTMLInputElement | null>(null);
-
-function openComposer() {
-  if (!hasLeaf.value) return;
-  newParentId.value = currentId.value || ''; // 默认挂在当前所在地点下,顺手
-  newName.value = '';
-  newDesc.value = '';
-  composerOpen.value = true;
-  if (!isTouch) void nextTick(() => nameInput.value?.focus());
-}
-function closeComposer() {
-  composerOpen.value = false;
-}
-function addScene() {
-  const name = newName.value.trim();
-  // 描述必填:写不出描述的地点不记(与 AI 同规则)
-  if (!name || !newDesc.value.trim()) return;
-  const parent = memory.scenes.find(s => s.id === newParentId.value);
-  const path = parent ? [...parent.path, name] : [name];
-  if (memory.scenes.some(s => s.id === sceneId(path))) {
-    toast(`地点「${path.join(' › ')}」已经存在，请直接编辑原地点。`, 'warning');
-    return;
-  }
-  if (!upsertScene(path, newDesc.value)) {
-    toast('无法保存地点，请确认当前聊天已有有效摘要。', 'error');
-    return;
-  }
-  composerOpen.value = false;
-}
-
-/* —— 编辑弹窗:改本级名 + 上级(下拉选)+ 描述 —— */
-interface SceneEditing {
-  id: string; // 原始节点 id
-  path: string[]; // 原始完整路径
-  name: string;
-  parentId: string; // 选中的上级 id;'' = 顶级
-  desc: string;
-}
-const editing = ref<SceneEditing | null>(null);
-
-function openEdit(node: MemScene) {
-  editing.value = {
-    id: node.id,
-    path: node.path,
-    name: node.name,
-    parentId: node.parentId,
-    desc: node.desc ?? '',
-  };
-}
-function cancelEdit() {
-  editing.value = null;
-}
-
-/** 编辑态下的可选上级:排除节点自身及其后代(否则会把节点变成自己的祖先,成环)。 */
-const editParentOptions = computed(() => {
-  const e = editing.value;
-  if (!e) return sceneOptions.value;
-  const selfPrefix = `${e.id}/`;
-  return sceneOptions.value.filter(o => o.id !== e.id && !o.id.startsWith(selfPrefix));
-});
-
-function saveEdit() {
-  const e = editing.value;
-  const name = e?.name.trim();
-  if (!e || !name || !e.desc.trim()) return; // 描述必填
-  const parent = memory.scenes.find(s => s.id === e.parentId);
-  const newPath = parent ? [...parent.path, name] : [name];
-  const pathChanged = sceneId(newPath) !== sceneId(e.path);
-
-  let saved = false;
-  if (pathChanged) {
-    if (memory.scenes.some(s => s.id === sceneId(newPath))) {
-      toast(`地点「${newPath.join(' › ')}」已经存在，不能覆盖或合并。`, 'warning');
-      return;
-    }
-    // 换父 / 改名 / 插层:一条 reparent 原子完成,连子树平移 + 顺带写新名描述
-    saved = reparentScene(e.path, newPath, { [name]: e.desc.trim() });
-  } else {
-    saved = editSceneDesc(e.path, e.desc);
-  }
-  if (!saved) {
-    toast('无法保存地点，请确认当前聊天已有有效摘要。', 'error');
-    return;
-  }
-  editing.value = null;
-}
+const editing = ref<{ node?: MemScene } | null>(null);
 
 /* —— 删除确认(连带子级)—— */
 const removing = ref<MemScene | null>(null);
@@ -316,7 +207,7 @@ function confirmTravel() {
         type="button"
         :disabled="!hasLeaf"
         :title="hasLeaf ? '手动添加地点' : '需先有摘要才能手动添加'"
-        @click="openComposer"
+        @click="editing = {}"
       >
         <Icon name="plus" />
       </button>
@@ -352,11 +243,12 @@ function confirmTravel() {
               <Icon name="chevron" />
             </span>
             <span class="bbs-scene-name">{{ r.node.name }}</span>
+            <span v-if="r.node.position" class="bbs-scene-count">{{ r.node.position }}</span>
             <span v-if="r.isCurrent" class="bbs-scene-here"><Icon name="scenes" />所在</span>
             <span v-else-if="r.isCollapsed" class="bbs-scene-count">{{ childCount(r.node) }}</span>
             <span class="bbs-scene-acts">
               <button v-if="!r.isCurrent" class="bbs-item-act" type="button" title="前往" @click.stop="askTravel(r.node)"><Icon name="navigate" /></button>
-              <button class="bbs-item-act" type="button" title="编辑" @click.stop="openEdit(r.node)"><Icon name="edit" /></button>
+              <button class="bbs-item-act" type="button" title="编辑" @click.stop="editing = { node: r.node }"><Icon name="edit" /></button>
               <button class="bbs-item-act bbs-item-del" type="button" title="删除" @click.stop="askRemove(r.node)"><Icon name="trash" /></button>
             </span>
           </div>
@@ -375,58 +267,7 @@ function confirmTravel() {
       <p>还没有去过的地点。摘要时会记下走过的场景,也可点右上角「+」手动添加。</p>
     </div>
 
-    <!-- 添加弹窗:选上级(已有地点 / 顶级)+ 填新名 + 描述 -->
-    <ModalMask :open="composerOpen" @close="closeComposer">
-      <div class="bbs-modal" role="dialog" aria-modal="true" aria-label="添加地点">
-        <header class="bbs-modal-head">
-          <span class="bbs-modal-title">添加地点</span>
-          <button class="bbs-item-act" type="button" title="关闭" @click="closeComposer"><Icon name="close" /></button>
-        </header>
-        <div class="bbs-modal-field">
-          <span class="bbs-modal-label">上级地点(从已有地点里选,或设为顶级)</span>
-          <BbsSelect v-model="newParentId" :options="parentOptions(sceneOptions)" aria-label="上级地点" />
-        </div>
-        <label class="bbs-modal-field">
-          <span class="bbs-modal-label">名称</span>
-          <input ref="nameInput" v-model="newName" class="bbs-input" type="text" placeholder="新地点名" @keydown.enter="addScene" />
-        </label>
-        <label class="bbs-modal-field">
-          <span class="bbs-modal-label">描述(必填)</span>
-          <textarea v-model="newDesc" class="bbs-input bbs-modal-textarea" rows="3" placeholder="这地方是什么、有何特征"></textarea>
-        </label>
-        <footer class="bbs-modal-foot">
-          <button class="bbs-btn" type="button" @click="closeComposer">取消</button>
-          <button class="bbs-btn bbs-btn-primary" type="button" :disabled="!newName.trim() || !newDesc.trim()" @click="addScene">添加</button>
-        </footer>
-      </div>
-    </ModalMask>
-
-    <!-- 编辑弹窗:Teleport 出滚动容器,见 ModalMask -->
-    <ModalMask :open="!!editing" @close="cancelEdit">
-      <div v-if="editing" class="bbs-modal" role="dialog" aria-modal="true" aria-label="编辑地点">
-        <header class="bbs-modal-head">
-          <span class="bbs-modal-title">编辑地点</span>
-          <button class="bbs-item-act" type="button" title="关闭" @click="cancelEdit"><Icon name="close" /></button>
-        </header>
-        <p class="bbs-scene-crumb">{{ editing.path.join(' › ') }}</p>
-        <label class="bbs-modal-field">
-          <span class="bbs-modal-label">名称</span>
-          <input v-model="editing.name" class="bbs-input" type="text" placeholder="地点名" />
-        </label>
-        <div class="bbs-modal-field">
-          <span class="bbs-modal-label">上级地点(改这里会连同下属一起移动)</span>
-          <BbsSelect v-model="editing.parentId" :options="parentOptions(editParentOptions)" aria-label="上级地点" />
-        </div>
-        <label class="bbs-modal-field">
-          <span class="bbs-modal-label">描述(必填)</span>
-          <textarea v-model="editing.desc" class="bbs-input bbs-modal-textarea" rows="3" placeholder="这地方是什么、有何特征"></textarea>
-        </label>
-        <footer class="bbs-modal-foot">
-          <button class="bbs-btn" type="button" @click="cancelEdit">取消</button>
-          <button class="bbs-btn bbs-btn-primary" type="button" :disabled="!editing.name.trim() || !editing.desc.trim()" @click="saveEdit">保存</button>
-        </footer>
-      </div>
-    </ModalMask>
+    <SceneEditor v-if="editing" :node="editing.node" :current-id="currentId" @close="editing = null" />
 
     <ConfirmDialog
       :open="!!traveling"
@@ -622,14 +463,6 @@ function confirmTravel() {
   color: var(--bbs-accent);
 }
 
-/* 编辑弹窗里的路径面包屑 */
-.bbs-scene-crumb {
-  margin: 0 0 2px;
-  font-family: var(--bbs-font-mono);
-  font-size: 12px;
-  color: var(--bbs-ink-muted);
-}
-
 /* 复用 items 页的行内操作按钮样式(scoped 不继承,这里重声明同款) */
 .bbs-item-act {
   display: inline-flex;
@@ -650,11 +483,6 @@ function confirmTravel() {
 }
 .bbs-item-del:hover {
   color: var(--bbs-danger);
-}
-.bbs-modal-textarea {
-  resize: vertical;
-  min-height: 60px;
-  font-family: inherit;
 }
 .bbs-empty {
   flex: 1;

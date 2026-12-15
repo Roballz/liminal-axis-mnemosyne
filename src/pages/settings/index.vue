@@ -1138,7 +1138,7 @@ function exportPublicApiDocument() {
           <span class="bbs-field-label">场景信息</span>
           <input v-model="apiSettings.injection.scenes" type="checkbox" class="bbs-checkbox" :disabled="apiSettings.summaryOnlyMode" />
         </label>
-        <p class="bbs-field-hint">当前地点与祖先链(详细)+ 其他已知地点(仅名称)。<strong>NPC 名册与物品信息的在场/可达判定都依赖场景树,关闭此项后这两项也随之不注入。</strong></p>
+        <p class="bbs-field-hint">地图展开当前位置、近期提及的地点和相关通路，远处按区域列出地名。<strong>NPC 名册与物品信息的在场/可达判定都依赖场景树,关闭此项后这两项也随之不注入。</strong></p>
 
         <label class="bbs-switch-row">
           <span class="bbs-field-label">NPC 名册</span>

@@ -6,6 +6,7 @@ import { appendHigherSummary, dailyInstalled, markManualSummaryEdit } from '@/mn
 import { apiSettings } from '@/api/settings';
 import { getContext, setMessageText, type STMessage } from '@/st/context';
 import { fmtItemLogInline } from './prompts';
+import { SceneNames, SceneReplay, sceneLocationKey, spatialPatch } from './sceneMap';
 import { applyItemFields } from './items';
 import { lifeDetailSubject, mergeLifeDetailsOp, sameLifeDetail } from './lifeDetails';
 import { mergeProtagonistDelta } from './protagonist';
@@ -130,15 +131,17 @@ function cleanItemList(v: unknown): ItemDelta[] {
   return arr(v).map(cleanItemDelta).filter((x): x is ItemDelta => !!x);
 }
 
-function cleanSceneDelta(raw: unknown): SceneDelta | null {
+function cleanSceneDelta(raw: unknown, stored: boolean): SceneDelta | null {
   if (!isRecord(raw)) return null;
   const path = cleanPath(raw.path);
   const desc = optText(raw.desc);
-  return path.length && desc ? { path, desc } : null;
+  const extra = spatialPatch(raw, stored);
+  return path.length && (desc || extra.links || extra.position !== undefined)
+    ? { path, ...(desc ? { desc } : {}), ...extra } : null;
 }
 
-function cleanSceneList(v: unknown): SceneDelta[] {
-  return arr(v).map(cleanSceneDelta).filter((x): x is SceneDelta => !!x);
+function cleanSceneList(v: unknown, stored = false): SceneDelta[] {
+  return arr(v).map(s => cleanSceneDelta(s, stored)).filter((x): x is SceneDelta => !!x);
 }
 
 function cleanSceneReparent(raw: unknown): SceneReparent | null {
@@ -164,12 +167,12 @@ function cleanSceneReparentList(v: unknown): SceneReparent[] {
 function cleanSceneOp(raw: unknown): SceneOp | null {
   if (!isRecord(raw)) return null;
   if (raw.op === 'add' || raw.op === 'update') {
-    const entry = cleanSceneDelta(raw);
+    const entry = cleanSceneDelta(raw, true);
     return entry ? { op: raw.op, ...entry } : null;
   }
   if (raw.op === 'reparent') {
     const entry = cleanSceneReparent(raw);
-    return entry ? { op: 'reparent', ...entry } : null;
+    return entry ? { op: 'reparent', ...entry, ...(raw.followLocations === true ? { followLocations: true } : {}) } : null;
   }
   if (raw.op === 'remove') {
     const path = cleanPath(raw.path);
@@ -370,8 +373,8 @@ function cleanStoredDelta(raw: StoredDelta): StoredDelta {
 
   if (isRecord(raw.scenes)) {
     const scenes: NonNullable<StoredDelta['scenes']> = {};
-    const add = cleanSceneList(raw.scenes.add);
-    const update = cleanSceneList(raw.scenes.update);
+    const add = cleanSceneList(raw.scenes.add, true);
+    const update = cleanSceneList(raw.scenes.update, true);
     const reparent = cleanSceneReparentList(raw.scenes.reparent);
     const remove = arr(raw.scenes.remove).map(cleanPath).filter(p => p.length);
     const ops = cleanSceneOpList(raw.scenes.ops);
@@ -467,24 +470,13 @@ export interface SceneLocationIndex {
   byId: Map<string, MemScene>;
   byParent: Map<string, MemScene[]>;
   byName: Map<string, MemScene[]>;
-}
-
-function sceneLocationKey(s: string | undefined): string {
-  return (s ?? '').replace(/[\uFE0E\uFE0F]/g, '').trim().toLowerCase();
-}
-
-function sortLocationCandidates(arr: MemScene[]): MemScene[] {
-  return arr.sort((a, b) =>
-    sceneLocationKey(b.name).length - sceneLocationKey(a.name).length
-    || b.path.length - a.path.length
-    || a.createdAt - b.createdAt,
-  );
+  names: SceneNames;
 }
 
 export function buildSceneLocationIndex(scenes: MemScene[]): SceneLocationIndex {
   const byId = new Map<string, MemScene>();
   const byParent = new Map<string, MemScene[]>();
-  const byName = new Map<string, MemScene[]>();
+  const names = new SceneNames();
 
   for (const s of scenes) {
     byId.set(s.id, s);
@@ -493,36 +485,28 @@ export function buildSceneLocationIndex(scenes: MemScene[]): SceneLocationIndex 
     siblings.push(s);
     byParent.set(s.parentId, siblings);
 
-    const nameKey = sceneLocationKey(s.name);
-    if (nameKey) {
-      const sameName = byName.get(nameKey) ?? [];
-      sameName.push(s);
-      byName.set(nameKey, sameName);
-    }
+    names.register(s);
   }
 
-  for (const arr of byParent.values()) sortLocationCandidates(arr);
-  for (const arr of byName.values()) sortLocationCandidates(arr);
-  return { byId, byParent, byName };
-}
-
-function sceneNameInLocation(locationKey: string, sceneName: string): boolean {
-  const nameKey = sceneLocationKey(sceneName);
-  return !!nameKey && locationKey.includes(nameKey);
+  return { byId, byParent, byName: names.byName, names };
 }
 
 function bestMatchedChild(children: MemScene[], locationKey: string): MemScene | null {
-  const hits = children.filter(s => sceneNameInLocation(locationKey, s.name));
-  if (!hits.length) return null;
-  const bestLen = sceneLocationKey(hits[0].name).length;
-  const tied = hits.filter(s => sceneLocationKey(s.name).length === bestLen);
-  return tied.length === 1 ? tied[0] : null;
+  let hit: MemScene | null = null;
+  let longest = 0;
+  for (const node of children) {
+    const name = sceneLocationKey(node.name);
+    if (!name || name.length < longest || !locationKey.includes(name)) continue;
+    hit = name.length === longest ? null : node;
+    longest = name.length;
+  }
+  return hit;
 }
 
 /**
  * Resolve a free-form item location into the deepest scene node it names.
  *
- * The walk is deliberately top-down: match a root scene name first, then only
+ * Only for unstructured legacy text, walk top-down: match a root scene name first, then only
  * inspect that root's children, repeating until no deeper direct child matches.
  * This avoids treating a child location as if it also belonged to every ancestor
  * or sibling whose name appears in the full text.
@@ -535,6 +519,8 @@ export function resolveSceneLocationId(
   const locationKey = sceneLocationKey(location);
   if (!locationKey || !scenes.length) return '';
 
+  const exact = index.names.match(locationKey);
+  if (exact !== undefined) return exact?.id ?? '';
   let cur = bestMatchedChild(index.byParent.get('') ?? [], locationKey);
   if (cur) {
     for (;;) {
@@ -545,17 +531,7 @@ export function resolveSceneLocationId(
     return cur.id;
   }
 
-  const candidates: MemScene[] = [];
-  for (const list of index.byName.values()) {
-    for (const s of list) {
-      if (sceneNameInLocation(locationKey, s.name)) candidates.push(s);
-    }
-  }
-  sortLocationCandidates(candidates);
-  if (!candidates.length) return '';
-  const bestLen = sceneLocationKey(candidates[0].name).length;
-  const tied = candidates.filter(s => sceneLocationKey(s.name).length === bestLen);
-  return tied.length === 1 ? tied[0].id : '';
+  return bestMatchedChild(scenes, locationKey)?.id ?? '';
 }
 
 function scenePathStartsWith(path: string[], prefix: string[]): boolean {
@@ -587,7 +563,7 @@ export function findCurrentSceneId(scenes: MemScene[], here: string, locationPat
   return findCurrentSceneIdWithIndex(scenes, here, locationPath, byId);
 }
 
-function findCurrentSceneIdWithIndex(
+export function findCurrentSceneIdWithIndex(
   scenes: MemScene[], here: string, locationPath: string[] | undefined, byId: ReadonlyMap<string, MemScene>,
 ): string {
 
@@ -842,7 +818,10 @@ function applyProtagonistState(target: BaibaiMemory['protagonist'], src: Protago
  * 仅**最末级**节点采用 desc(setDesc 为真=update 覆盖;否则 add 仅在原本无描述时补)。
  * 父子关系由确定性 id 隐式成立,无需 childIds。
  */
-function upsertScenePath(mem: BaibaiMemory, path: string[], desc: string | undefined, setDesc: boolean, t: number): void {
+function upsertScenePath(mem: BaibaiMemory, graph: SceneReplay, entry: SceneDelta, setDesc: boolean, t: number): MemScene | undefined {
+  const { path, desc } = entry;
+  // Spatial updates cannot create phantom rooms or clear a description.
+  if (!desc) return graph.byId.get(sceneId(path));
   const clean = normScenePath(path);
   if (!clean.length) return;
   for (let depth = 1; depth <= clean.length; depth++) {
@@ -850,9 +829,9 @@ function upsertScenePath(mem: BaibaiMemory, path: string[], desc: string | undef
     const id = sceneId(prefix);
     const parentId = depth > 1 ? sceneId(clean.slice(0, depth - 1)) : '';
     const isLeafLevel = depth === clean.length;
-    const node = mem.scenes.find(s => s.id === id);
+    let node = graph.byId.get(id);
     if (!node) {
-      mem.scenes.push({
+      node = {
         id,
         name: prefix[prefix.length - 1],
         path: prefix,
@@ -860,21 +839,25 @@ function upsertScenePath(mem: BaibaiMemory, path: string[], desc: string | undef
         desc: isLeafLevel ? desc?.trim() || undefined : undefined,
         createdAt: t,
         updatedAt: t,
-      });
+      };
+      graph.register(node);
+      mem.scenes.push(node);
     } else if (isLeafLevel && desc?.trim()) {
       if (setDesc || !node.desc) node.desc = desc.trim(); // update 覆盖;add 仅补空
       node.updatedAt = t;
     }
+    if (isLeafLevel) return node;
   }
 }
 
 /** 移除一条场景路径及其所有后代(按 id 前缀匹配) */
-function removeScenePath(mem: BaibaiMemory, path: string[]): void {
+function removeScenePath(mem: BaibaiMemory, graph: SceneReplay, path: string[]): void {
   const clean = normScenePath(path);
   if (!clean.length) return;
   const id = sceneId(clean);
   const childPrefix = `${id}/`; // 后代的 id 形如 `${id}/子级…`
   mem.scenes = mem.scenes.filter(s => s.id !== id && !s.id.startsWith(childPrefix));
+  graph.rebuild(mem.scenes);
 }
 
 /**
@@ -884,18 +867,24 @@ function removeScenePath(mem: BaibaiMemory, path: string[]): void {
  * 防御:① node 不存在则跳过(可能已被前面的楼移过,幂等);
  *       ② newPath 穿过 node 自身(把父挂到自己子树下)会成环 → 跳过,保护树结构。
  */
-function reparentScenePath(mem: BaibaiMemory, r: SceneReparent, t: number): void {
+function reparentScenePath(mem: BaibaiMemory, graph: SceneReplay, r: SceneReparent, t: number, followLocations = false): void {
   const from = normScenePath(r.node);
   const to = normScenePath(r.newPath);
   if (!from.length || !to.length) return;
   const fromId = sceneId(from);
-  const node = mem.scenes.find(s => s.id === fromId);
+  const node = graph.byId.get(fromId);
   if (!node) return; // 幂等:目标节点不存在
 
   const newId = sceneId(to);
   if (newId === fromId) return; // 原地不动
   // 环检测:新路径不能落在被移动子树之内(newId 等于 fromId 或以 fromId/ 为前缀)
   if (newId.startsWith(`${fromId}/`)) return;
+
+  // Only new manual saves opt in. Do not reinterpret historical deltas or rewrite original chat text.
+  const finishMove = followLocations ? graph.followLocations([mem.state, ...mem.items, ...mem.npcs], fromId) : null;
+  if (followLocations && mem.state.locationPath && scenePathStartsWith(mem.state.locationPath, from)) {
+    mem.state.locationPath = [...to, ...mem.state.locationPath.slice(from.length)];
+  }
 
   // 补建 newPath 上「除末段外」的祖先层级(末段即 node 自身,稍后由平移产生)
   for (let depth = 1; depth < to.length; depth++) {
@@ -925,7 +914,7 @@ function reparentScenePath(mem: BaibaiMemory, r: SceneReparent, t: number): void
     .sort((a, b) => a.oldPath.length - b.oldPath.length);
   const movingSet = new Set(moving.map(x => x.scene));
   const claimed = new Map<string, MemScene>();
-  const mergedAway = new Set<MemScene>();
+  const mergedAway = new Map<MemScene, MemScene>();
   const rootDesc = r.descs?.[to[to.length - 1]]?.trim();
 
   for (const entry of moving) {
@@ -942,7 +931,8 @@ function reparentScenePath(mem: BaibaiMemory, r: SceneReparent, t: number): void
       existing.createdAt = Math.min(existing.createdAt, entry.scene.createdAt);
       existing.updatedAt = t;
       claimed.set(targetId, existing);
-      mergedAway.add(entry.scene);
+      existing.position ??= entry.scene.position;
+      mergedAway.set(entry.scene, existing);
       continue;
     }
 
@@ -957,6 +947,8 @@ function reparentScenePath(mem: BaibaiMemory, r: SceneReparent, t: number): void
   }
 
   if (mergedAway.size) mem.scenes = mem.scenes.filter(s => !mergedAway.has(s));
+  graph.rebuild(mem.scenes, mergedAway);
+  finishMove?.();
 }
 
 /* ============ 自定义变量:JSON 树 + 路径命令(仿 MVU) ============ */
@@ -1199,7 +1191,7 @@ export function finalizeVarOps(raw: unknown): VarOp[] {
   return out;
 }
 
-function applyStoredDeltaTo(mem: BaibaiMemory, d: StoredDelta, leaf: { id: string; createdAt: number; time: string }): void {
+function applyStoredDeltaTo(mem: BaibaiMemory, d: StoredDelta, leaf: { id: string; createdAt: number; time: string }, graph?: SceneReplay): void {
   const t = leaf.createdAt;
   const logTime = leaf.time;
   const log = (kind: ItemLogEntry['kind'], name: string, from?: number, to?: number): void => {
@@ -1296,16 +1288,25 @@ function applyStoredDeltaTo(mem: BaibaiMemory, d: StoredDelta, leaf: { id: strin
 
   // 场景 / 地点。旧的 AI/历史分桶保持 add → update → reparent → remove，确保向后兼容；
   // 新版 UI 手动操作统一写入 ops，并在旧分桶之后严格按用户操作顺序重放。
-  if (d.scenes) {
-    for (const a of d.scenes.add ?? []) upsertScenePath(mem, a.path, a.desc, false, t);
-    for (const u of d.scenes.update ?? []) upsertScenePath(mem, u.path, u.desc, true, t);
-    for (const r of d.scenes.reparent ?? []) reparentScenePath(mem, r, t);
-    for (const p of d.scenes.remove ?? []) removeScenePath(mem, p);
+  if (d.scenes && graph) {
+    // Build the whole floor before resolving links, including targets listed later in the same reply.
+    const pending: [MemScene, SceneDelta][] = [];
+    const applyNode = (entry: SceneDelta, update: boolean) => {
+      const node = upsertScenePath(mem, graph, entry, update, t);
+      if (node && (entry.links || entry.position !== undefined)) pending.push([node, entry]);
+    };
+    for (const a of d.scenes.add ?? []) applyNode(a, false);
+    for (const u of d.scenes.update ?? []) applyNode(u, true);
+    for (const [node, entry] of pending) graph.patch(node, entry, t);
+    for (const r of d.scenes.reparent ?? []) reparentScenePath(mem, graph, r, t);
+    for (const p of d.scenes.remove ?? []) removeScenePath(mem, graph, p);
     for (const op of d.scenes.ops ?? []) {
-      if (op.op === 'add') upsertScenePath(mem, op.path, op.desc, false, t);
-      else if (op.op === 'update') upsertScenePath(mem, op.path, op.desc, true, t);
-      else if (op.op === 'reparent') reparentScenePath(mem, op, t);
-      else removeScenePath(mem, op.path);
+      if (op.op === 'reparent') reparentScenePath(mem, graph, op, t, op.followLocations);
+      else if (op.op === 'remove') removeScenePath(mem, graph, op.path);
+      else {
+        const node = upsertScenePath(mem, graph, op, op.op === 'update', t);
+        if (node) graph.patch(node, op, t);
+      }
     }
   }
 
@@ -1510,6 +1511,7 @@ export function deriveMemory(
   // 变量从三层合并模板起算(无 chat 也返回初始状态);seed 时展开模板里的 ST 宏({{user}} 等)
   mem.vars = seed === undefined ? expandVarMacros(mergeTemplates(memory.varTemplates)) : deepCloneJson(seed);
   if (!chat) return { state: mem.state, protagonist: mem.protagonist, items: mem.items, plans: mem.plans, scenes: mem.scenes, npcs: mem.npcs, itemLog: mem.itemLog, lifeDetails: mem.lifeDetails, vars: mem.vars };
+  const graph = new SceneReplay();
   const end = typeof upToExclusive === 'number' ? Math.min(upToExclusive, chat.length) : chat.length;
   for (let i = 0; i < end; i++) {
     if (chat[i]?.extra?.bbs_omit) continue; // 番外楼:不参与派生重放
@@ -1517,8 +1519,9 @@ export function deriveMemory(
     const leaf = getLeaf(chat[i])!;
     // 日志用「故事内时间」:结束时间优先(本段最后时刻),缺则起始,再缺旧 timeLabel,最后空串
     const time = optText(leaf.timeEnd) || optText(leaf.timeStart) || optText(leaf.timeLabel) || '';
-    applyStoredDeltaTo(mem, leaf.delta, { id: leaf.id, createdAt: leaf.createdAt, time });
+    applyStoredDeltaTo(mem, leaf.delta, { id: leaf.id, createdAt: leaf.createdAt, time }, graph);
   }
+  graph.finish();
   // 只留最近若干条变动(注入/喂模型够用即可,省 token)
   if (mem.itemLog.length > ITEM_LOG_KEEP) mem.itemLog = mem.itemLog.slice(-ITEM_LOG_KEEP);
   return { state: mem.state, protagonist: mem.protagonist, items: mem.items, plans: mem.plans, scenes: mem.scenes, npcs: mem.npcs, itemLog: mem.itemLog, lifeDetails: mem.lifeDetails, vars: mem.vars };

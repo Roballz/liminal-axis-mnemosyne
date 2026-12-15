@@ -1211,7 +1211,7 @@ function applyLeafForFloor(
   if (!apiSettings.summaryOnlyMode) {
     // 把本楼物品净变动写进正文 </bbs_end> 之后(<bbs_items> 旁注,正则隐藏、不进副API摘要)。
     // 用 stateBefore.items(本楼之前的物品)作基准算 from→to;无变动则只清旧块。
-    const changes = itemChangesOf(storedDelta, stateBefore.items, timeEnd || timeStart || '');
+    const changes = storedDelta.items ? itemChangesOf(storedDelta, stateBefore.items, timeEnd || timeStart || '') : [];
     let mes = writeItemLogTag(chat[aiFloor].mes, fmtItemLogInline(changes));
     // 自定义变量净变动同样写进正文 <bbs_vars>(紧随物品块,正则隐藏、不进副API摘要),
     // 让窗口内全文楼层的主模型看到「本楼已改过这些变量」,防重复改(与物品旁注同机制)。
@@ -1255,7 +1255,7 @@ async function floorSummaryContext(chat: STMessage[], aiFloor: number, targets: 
     protagonist: stateBefore.protagonist,
     items: stateBefore.items,
     itemLog: stateBefore.itemLog,
-    scenes: stateBefore.scenes.map(s => ({ path: s.path, desc: s.desc })),
+    scenes: stateBefore.scenes,
     npcs: stateBefore.npcs.map(n => ({ name: n.name, aliases: n.aliases, gender: n.gender, age: n.age, ageTime: n.ageTime, relation: n.relation, affinityInner: n.affinityInner, affinityOuter: n.affinityOuter, affinityNote: n.affinityNote, ties: n.ties, title: n.title, personality: n.personality, important: n.important, outfit: n.outfit, condition: n.condition, follow: n.follow, location: n.location,
       // 在场标记按「本楼之前」的状态算,要 AI 逐个对照做离场/归场对账(与注入端同一权威判定)
       presence: presence(n) })),
@@ -1530,6 +1530,7 @@ async function summarizeBatchWork(
     history,
     content,
     floorCount: block.length,
+    scenes: stateBefore.scenes,
   });
 
   const events = mnEvidence?.view ? await eventHintsBefore(await activeLibrary(), mnEvidence.view, beforeIndex) : [];
@@ -1584,9 +1585,7 @@ async function summarizeBatchWork(
     await validateSummaryTableResult(tablePlan);
     responseGuard();
     assertSummaryEvidence(evidence);
-    // 逐楼落叶(块内顺序,严格按 block 升序)。批量只取 summary + 起止时间:
-    // 显式剥掉 items/plans/location —— 这些跨多楼难保顺序正确(易致计划/时间错乱),
-    // 即便 AI 不听话硬产了也丢弃。结构化数据交给后续正常的逐楼自动摘要。
+    // 逐楼落叶。地图只接受新增地点与空间更新，不让批量返回改层级、人物或主角位置。
     block.forEach((f, idx) => {
       const r = list[idx];
       const lean: SummaryDelta = {
@@ -1594,9 +1593,12 @@ async function summarizeBatchWork(
         tags: r.tags,
         timeStart: r.timeStart,
         timeEnd: r.timeEnd,
+        ...(r.scenes ? { scenes: { add: r.scenes.add, update: Array.isArray(r.scenes.update)
+          ? r.scenes.update.map(u => ({ path: u?.path, position: u?.position, links: u?.links })) : [] } } : {}),
       };
-      const sb = deriveMemory(chat, f);
-      applyLeafForFloor(chat, f, lean, sb, undefined, events);
+      // No per-floor item, plan or life-detail writes/references. Replay the saved map deltas
+      // once in recomputeDerived below instead of scanning every preceding floor on each write.
+      applyLeafForFloor(chat, f, lean, stateBefore, undefined, events);
       attachSummaryEvidence(chat, f, evidence, floorTargets(chat, f, covered));
       attachTableResult(chat, f, null);
     });
@@ -1614,7 +1616,7 @@ async function summarizeBatchWork(
 /**
  * 批量补摘:把待摘 AI 楼按内容量切块,逐块串行发请求、**严格按楼序逐楼落叶**。
  * 省 token 关键:固定上下文(破限/设定/前情)按块分摊,而非每楼重发。
- *  - 批量只产 summary + 起止时间(不产物品/计划),避免跨多楼的结构化数据顺序错乱;
+ *  - 批量只产摘要、时间、标签和地图增量(不产物品/计划),避免跨多楼的结构化数据顺序错乱;
  *    结构化数据交给后续正常的逐楼自动摘要补。
  *  - 块间串行 + 块内 AI 顺序维护时间单调,后块用前块落盘后的前情。
  *  - 整块失败后逐楼补摘。某一楼用完重试仍失败时，保留已完成楼层并停止本次任务。

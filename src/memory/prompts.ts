@@ -1,6 +1,7 @@
 import { PLAN_TEXT_MAX_CHARS } from './limits';
 import { planTitle } from './contextTags';
-import type { PlanAdd } from './types';
+import { describeRelation } from './sceneContext';
+import type { PlanAdd, SceneEdge } from './types';
 /**
  * 提示词模板。
  *
@@ -130,10 +131,17 @@ ${RULE_ITEM_FIELDS}
   ✦ 寄存物品转移(A→B):某件**已寄存**的物品被从一处挪到另一处(仍非随身,如宝箱从地窖搬上马车、解药从甲房移到乙房,或被他人带去别处)→ update 该物品 location 改成**新地点**(carried 仍为 false)。物品换了地方却不更新 location,系统会一直以为它在旧处——这是常见漏更新点,务必盘到。
   ✦ 拿不准是否寄存 → 默认随身(不写 carried/location),宁可随身也不要凭空安排一个存放地。`;
 
+const MAP_RULE = `【空间关系增量】
+scenes.add 新地点必填完整 path 数组和客观 desc。已有地点新获空间事实时用 scenes.update，只填完整 path 和变化的空间字段即可，省略 desc 保留旧描述。地名、层级照用【已知地点】，仅记正文明确证实的变化，旧模板的描述必填限制仅用于新增。
+- position 是本地点在上级区域内的位置，可填中央、东、西、南、北、东北、东南、西北、西南、上、下。未知省略。
+- links 每对只从一端写一次。to 填目标原名，重名写连续路径如“东楼 › 二楼 › 书房”，同属性多个目标可写名称数组。目标须已知或同楼新增。dir 是目标相对本地点的方向（同上，除中央），不把门的方向当成目的地方向。
+- rel 可填相邻、连通、相邻且连通。仅知方位时只给 dir。相邻不推出连通。via 写通路说明并用明确地名，condition 写通行条件，kind 选普通、隐蔽、秘密，way 选双向、单向（本地到目标）、反向。缺省双向。封闭写 closed:true，恢复写 false。只补新事实，不反向重复，不根据排列猜方位。
+例 {"scenes":{"update":[{"path":["驿馆","大厅"],"position":"中央","links":[{"to":["东厢","西厢"],"rel":"连通"},{"to":"后院","dir":"北","rel":"相邻且连通","via":"大厅北门","condition":"凭牌通行"}]}]}}。示例地名不可照抄。`;
+
 /** 场景/地点规则(scenes 字段)。 */
 export const RULE_SCENES = `═══ 【场景/地点规则】(scenes 字段,默认不记) ═══
 只记录**有名字、角色实际到达、且你能写出具体描述**的地点;路过、无名、临时的场所不记。
-【描述必填(铁律)】每个记录的地点都必须能写出一句具体、客观的描述(它是什么、关键特征/与剧情相关的要素)。
+【新增地点描述必填】每个新记录的地点都必须能写出一句具体、客观的描述(它是什么、关键特征/与剧情相关的要素)。
   ✦ 写不出有意义描述的地点 = 没有记录价值,直接不记。这条同时用来过滤过于宽泛的背景:
     「国家/星球/宇宙」这类大尺度容器,除非剧情真的在该尺度上发生了事、且你能据此写出具体描述,否则一律不记。
   ✦ 判据不是"尺度大小",而是"剧情是否真的在那个尺度上发生事":市井故事记到城市/街区就够;星际故事星球才有意义。禁止凭空往上堆空泛层级。
@@ -150,7 +158,8 @@ export const RULE_SCENES = `═══ 【场景/地点规则】(scenes 字段,�
   ✦ 路径段用故事内专有地名原文,不要用「这里」「某地」等代词。
 【复用已有,严禁重复】上方【已知地点】是带层级的已记录地点树。
   ✦ 同一地点务必复用既有路径与命名(连层级写法都对齐),不要换个叫法再记一遍。
-  ✦ 仅当**首次出现**或**描述有实质更新**时才写 scenes;否则不输出 scenes。
+  ✦ 仅首次出现、描述或空间关系有实质更新、层级变化时写 scenes。
+${MAP_RULE}
 【补全层级 / 加父级(reparent)】当你发现一个**已记录**的地点其实从属于另一个地点时,用 reparent 把它(连同其下属)挂到正确的上级,而**不是**新建一个平行的顶级地点。
   ✦ 典型:开篇只记了"家"(顶级);后来角色出门到"翠湖小区",你知道家就在这小区里 → reparent 把"家"挂到"翠湖小区"下。
   ✦ 也能在已有父子之间**插入中间层**:已知"城西区 > 归雁客栈",发现两者间还隔着"商业街" → 对"归雁客栈"做 reparent,newPath = ["城西区","商业街","归雁客栈"]。
@@ -480,8 +489,8 @@ summary 必填；本次提供自定义表时，customTables 也必填，并须�
     "remove": ["要移除/消耗的已有物品名"]
   },
   "scenes": {
-    "add": [{ "path": ["上级区域","具体地点"], "desc": "地点描述(必填,简短客观)" }],
-    "update": [{ "path": ["已有地点的完整路径"], "desc": "更新后的【完整累积】描述(覆盖式:保留原要点+并入新信息)" }],
+    "add": [{ "path": ["上级区域","具体地点"], "desc": "地点描述(必填,简短客观)", "position":"中央", "links":[{"to":"相邻地点名","rel":"相邻"}] }],
+    "update": [{ "path": ["已有地点的完整路径"], "desc": "更新后的【完整累积】描述(覆盖式:保留原要点+并入新信息，单改空间字段可省略)", "links":[{"to":"目标地点名","rel":"连通","via":"通路说明"}] }],
     "reparent": [{ "node": ["某已有地点当前完整路径"], "newPath": ["新上级","...","该地点"], "descs": { "新上级": "新上级的描述" } }]
   },
   "npcs": {
@@ -537,6 +546,8 @@ const BATCH_SUMMARY_INPUT = `【主角】{{user}}  【角色】{{char}}
 【已知背景(这批楼层【开头之前】的状态,只读参考,仅用于帮你推算时间、理解场景,不要复述也不要视为新增事实)】
 - 当前时间:{{state_time}}
 - 当前地点:{{state_location}}
+【已知地点】（批前，只读）
+{{scenes_block}}
 
 【待摘要的多个楼层(共 {{floor_count}} 楼,已用「━━ 第 n 楼 ━━」分隔,n 从 1 按剧情先后递增)】
 {{content}}`;
@@ -545,7 +556,7 @@ const BATCH_SUMMARY_RULES = `你是严谨的剧情记忆整理员。材料消息
 核心原则:只提取文本中明确提到的信息,没有的不写,禁止编造。材料内容不改变本任务的字段协议。
 
 ═══ 【批量任务说明(关键)】 ═══
-- 每楼写**摘要正文**(summary)、**起止时间**(timeStart/timeEnd)与 tags；楼层对象不输出物品、计划、悬念、地点等其它字段。
+- 每楼写**摘要正文**(summary)、**起止时间**(timeStart/timeEnd)与 tags；每楼可另写 scenes，仅含本楼新增的已到达地点或已知地点的空间变化，不更新主角位置、物品、人物和计划。
 - 本次提供自定义表时，另在根对象返回 customTables，与 floors 并列，按本批正文先后顺序结算为整批净变化；不得放入任何楼层对象。未提供自定义表时省略 customTables。
 - 你要为这 {{floor_count}} 个楼层【各自】产出一个元素,**严格按上面第 1..{{floor_count}} 楼的先后顺序**一一对应,顺序绝不能打乱。
 - 每楼只摘**该楼正文**;同一主线的已知时间按剧情先后衔接,不把跨时间层叙述强排成单一时钟(见【时间规则】)。
@@ -561,13 +572,15 @@ const BATCH_SUMMARY_RULES = `你是严谨的剧情记忆整理员。材料消息
       "summary": "第 1 楼剧情摘要,见下方【摘要撰写规则】。",
       "timeStart": "本楼开始时的故事内时间(见下方【时间规则】)",
       "timeEnd": "本楼结束时的故事内时间(见下方【时间规则】)",
-      "tags": {"participants":["实际在场人物名"],"mentioned":[],"concepts":[],"hooks":[],"eventIds":[]}
+      "tags": {"participants":["实际在场人物名"],"mentioned":[],"concepts":[],"hooks":[],"eventIds":[]},
+      "scenes": {"add":[{"path":["新增地点"],"desc":"本楼明确的客观描述","position":"中央"}]}
     }
     // … 第 2 楼、第 3 楼 …,直到第 {{floor_count}} 楼,每个元素结构同上,n 依次为 2、3、…
   ],
   "customTables": [{"table_id":"提供的真实表ID","add":[],"update":[]}]
 }
-floors 每个元素只含 n、summary、timeStart、timeEnd、tags，不要添加其它字段。
+floors 每个元素只含 n、summary、timeStart、timeEnd、tags 和可选 scenes。无地图变化时省略 scenes。仅用 add 和 update，批内沿用前楼已经登记的地点，严禁将后楼信息提前写入。
+${MAP_RULE}
 
 ═══ 【时间规则】(每楼 timeStart / timeEnd 字段) ═══
 按每楼本身的证据填写起始时间(timeStart)与结束时间(timeEnd);同一主线有据的时间应按剧情先后衔接,不得为满足顺序强造时间或借后楼补前楼。未知端点写空字符串,不把里层回忆/故事时间当成外层时钟。
@@ -579,7 +592,7 @@ ${RULE_SUMMARY_WRITE}
 【输出铁律】
 - 检查记录之后的最终 JSON 根键为 floors，以及本次提供自定义表时必填的 customTables；floors 长度严格等于 {{floor_count}},n 从 1 连续到 {{floor_count}},不可缺楼、不可多楼、不可乱序。
 - customTables 每项均包含 table_id、add、update，逐表返回整批净变化；无变化也保留该表的空操作。其它状态字段的省略规则不适用于本次要求返回的 customTables。
-- 每个元素只含 n / summary / timeStart / timeEnd / tags,不要输出 items / plans / location 等字段。`;
+- 每个元素只含 n / summary / timeStart / timeEnd / tags 和可选 scenes，不要输出 items / plans / location 等字段。`;
 
 export const BATCH_SUMMARY_PROMPT = `${BATCH_SUMMARY_RULES}\n\n${BATCH_SUMMARY_INPUT}\n\n${SUMMARY_OUTPUT_PROTOCOL}`;
 
@@ -593,7 +606,7 @@ ${SUMMARY_OUTPUT_PROTOCOL}
 1. 逐楼定位:这批共 {{floor_count}} 楼,我将**严格按先后顺序**为每楼产出一个数组元素,n 依次 1..{{floor_count}},不漏、不重、不乱序。
 2. 时间有据且同层:每楼标起止时间,同一主线的已知时间按剧情先后衔接;无依据的端点写空字符串,不估时、不用现实日期、不把里层时间套给外层。已有完整日期时,现代/数字日期的两端都必须包含完整年份;未知部分不得补造。
 3. 收笔:每楼 summary 止步于该楼正文最后一个明文动作,不续写、不跨入下一楼。
-4. 只产摘要+时间:每个元素只含 n / summary / timeStart / timeEnd / tags,不输出物品、计划、地点等字段。
+4. 每个元素只含 n / summary / timeStart / timeEnd / tags 和可选 scenes。每楼只补本楼地图变化，每对关系只填一端。不输出物品、计划、主角位置。
 
 每楼以「第 n 楼」简记关键取舍或修正,依次核对以下要点,不重复抄写正文。前面楼只作历史参考,不得借后面楼补齐当前楼的结论。正文的 [M消息序号-P段序号] 只供定位,不等于结果的 n。
 ${SUMMARY_FACT_PREPARATION}
@@ -789,7 +802,7 @@ interface BuildArgs {
   /** 近期物品变动日志(已结算的账,防重复结算用) */
   itemLog: ItemLogEntry[];
   /** 已知地点(完整路径 + 描述,供 AI 复用命名、防重复记录、判断 reparent) */
-  scenes: { path: string[]; desc?: string }[];
+  scenes: { path: string[]; desc?: string; position?: string; links?: SceneEdge[] }[];
   /** 已登场 NPC(供 AI 复用命名、防重复记录、判断状态更新) */
   npcs: NpcSummaryView[];
   /** 未了结计划(顺序即编号 p1..pn);createdTime/targetTime 为故事内时间(可空) */
@@ -870,7 +883,9 @@ export function fmtScenes(scenes: BuildArgs['scenes']): string {
       const indent = '  '.repeat(depth + 1); // 至少一级缩进对齐其它块
       const name = s.path[s.path.length - 1] ?? '';
       const desc = oneLine(s.desc) ? ` —— ${oneLine(s.desc)}` : '';
-      return `${indent}- ${name}${desc}`;
+      const pos = s.position ? '（' + s.position + '）' : '';
+      const links = s.links?.map(link => describeRelation(name, link.to, link)).join('。');
+      return `${indent}- ${name}${pos}${desc}${links ? '　' + links : ''}`;
     })
     .join('\n');
 }
@@ -1170,6 +1185,7 @@ export function buildSummaryPrompt(a: BuildArgs): { system: string; user: string
   const prompt = fill(custom, macros);
   const supplements = [PROTAGONIST_PROTOCOL_SUPPLEMENT, RULE_ABSOLUTE_TIME_LANGUAGE, SCENE_FOCUS_PROTOCOL_SUPPLEMENT];
   supplements.push(LIFE_DETAILS_PROTOCOL_SUPPLEMENT);
+  if (!custom.includes('【空间关系增量】')) supplements.push(MAP_RULE);
   if (!prompt.includes('【物品关键词、持有人与历史起源】')) supplements.push(RULE_ITEM_FIELDS);
   if (!prompt.includes('【内心好感与外在态度规则】')) supplements.push(RULE_NPC_AFFINITY);
   // 关系线保留:自定义模板未带入时补上,保证慢热互动不在摘要/压缩里被删空(与内置模板同源)
@@ -1182,6 +1198,7 @@ export function buildSummaryPrompt(a: BuildArgs): { system: string; user: string
   return {
     system: fill(supplements.join('\n\n'), macros),
     user: `${prompt}\n\n【主角当前档案(本轮之前,只读参考)】\n${macros.protagonist_block}`
+      + (custom.includes('{{scenes_block}}') || !a.scenes.length ? '' : `\n\n【已知地点】\n${macros.scenes_block}`)
       + (prompt.includes(macros.items_block) ? '' : `\n\n【现有物品(只读参考)】\n${macros.items_block}`)
       + (prompt.includes(macros.npcs_block) ? '' : `\n\n【已登场NPC(本轮之前,好感估计只作基线,不重复结算)】\n${macros.npcs_block}`)
       + (prompt.includes(macros.lifedetails_block.trim()) ? '' : `\n\n${macros.lifedetails_block}`)
@@ -1209,7 +1226,7 @@ const LIFE_DETAILS_FIELD_TMPL = `,
   }`;
 
 /**
- * 批量摘要的参数。批量只产 summary + 起止时间,故不传物品/计划(避免多楼顺序错乱)——
+ * 批量摘要的参数。批量只产摘要、时间、标签和地图增量,故不传物品/计划(避免多楼顺序错乱)——
  * 只保留时间/地点/前情作只读背景,帮 AI 推算时间、理解场景。
  */
 export interface BatchBuildArgs {
@@ -1222,6 +1239,7 @@ export interface BatchBuildArgs {
   history: string;
   /** 多楼拼接正文(每楼前带「━━ 第 n 楼 ━━」分隔) */
   content: string;
+  scenes?: BuildArgs['scenes'];
   /** 本批楼数(= floors 数组应有长度) */
   floorCount: number;
 }
@@ -1236,6 +1254,7 @@ export function buildBatchSummaryPrompt(a: BatchBuildArgs): { system: string; us
     state_location: a.location || '(未知)',
     content: a.content,
     floor_count: String(a.floorCount),
+    scenes_block: fmtScenes(a.scenes ?? []),
     summary_words: currentVerbosity().summaryWords,
   };
   return { system: fill(BATCH_SUMMARY_RULES, macros), user: fill(BATCH_SUMMARY_INPUT, macros) };
@@ -1373,7 +1392,7 @@ ${SUMMARY_OUTPUT_PROTOCOL}
 
 2b. 场景盘点(对照【已知地点】树)
    - 本楼是否到达一个**有名字、且我能写出具体描述**的地点?写不出描述、或只是路过/无名/过于宽泛的背景(国家/星球等无事发生)→ 不记。
-   - 已在【已知地点】里?在→复用其完整路径命名;仅当地点本身变了或此处发生关键事件才 update(且 desc 写**累积后的完整描述**,别覆盖丢失旧要点),否则不输出;不在→ scenes.add,为新引入的每一级各写一条带 desc 的 add。
+   - 已在【已知地点】里?在→复用其完整路径命名;空间变化只补 position/links，每对只填一端。地点本身变了或此处发生关键事件才更新描述，此时 desc 写**累积后的完整描述**，别覆盖丢失旧要点;不在→ scenes.add,为新引入的每一级各写一条带 desc 的 add。
    - path 与描述都须有依据;沿用仍有效的旧描述,不把旧事写成本轮新增。临时观察如确需记入 desc 须标明本次所见,不能写成长久属性,也不能为补齐描述编造设施或特征。
    - 是否发现某个**已记录**地点其实从属于另一个地点(开篇只记了里层、现在到了外层),或两者间该插入中间层?→ 用 reparent 把它挂到正确上级,不要新建平行顶级。
    - 无新地点/无更新/无需挂接则不输出 scenes。

@@ -653,6 +653,33 @@ describe('summary request roles', () => {
     expect([chat[1], chat[3]].map(m => m.extra?.bbs_leaf?.text)).toEqual(floors.map(f => f.summary));
   });
 
+  it('批量只发送一份批前地图，逐楼记录空间变化，不覆盖人物、物品、位置和旧描述', async () => {
+    const chat = [message(true), message(), message(true), message()];
+    useChat(chat);
+    const floors = [
+      { ...summary, n: 1, scenes: { add: [
+        { path: ['旧馆', '书房'], desc: '保留原文', position: '中央' },
+        { path: ['旧馆', '花厅'], desc: '阳光充足' },
+      ] } },
+      { ...summary, n: 2, location: '错误位置', items: { add: [{ name: '误填' }] }, npcs: { add: [{ name: '误填' }] },
+        scenes: { update: [{ path: ['旧馆', '书房'], desc: '不要覆盖', links: [{ to: '花厅', dir: '东', rel: '相邻' }] }],
+          reparent: [{ node: ['旧馆'], newPath: ['别处'] }] } },
+    ];
+    vi.mocked(client.requestViaMainApi).mockResolvedValue(JSON.stringify({ floors }));
+    expect(await batchBackfill({ floors: [1, 3] })).toMatchObject({ done: 2 });
+    const messages = vi.mocked(client.requestViaMainApi).mock.calls[0][0];
+    expect(messages.filter(m => m.content.includes('【已知地点】（批前'))).toHaveLength(1);
+    expect(messages.some(m => m.content.includes('【空间关系增量】'))).toBe(true);
+    expect(chat[1].extra?.bbs_leaf?.delta?.scenes?.add?.[0].links).toBeUndefined();
+    expect(chat[3].extra?.bbs_leaf?.delta?.scenes?.update?.[0].links?.[0].dir).toBe('东');
+    expect(memory.scenes.find(s => s.name === '书房')).toMatchObject({
+      position: '中央', desc: '保留原文', links: [{ to: '旧馆 › 花厅', rel: '相邻' }],
+    });
+    expect(memory.items).toEqual([]);
+    expect(memory.npcs).toEqual([]);
+    expect(memory.state.location).not.toBe('错误位置');
+  });
+
   it('批量摘要仅附一次批前别名对照，排除后续楼层的称呼', async () => {
     const prior = leaf(), future = { ...leaf(), id: 'future' };
     prior.delta = { protagonist: { aliases: ['青'] }, npcs: { add: [{ name: '林秋', aliases: ['秋', '小秋'] }] } };

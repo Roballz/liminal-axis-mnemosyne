@@ -151,6 +151,9 @@ export interface MemScene {
   path: string[];
   /** 父节点 id;根节点为空串 */
   parentId: string;
+  /** 在父区域中的位置。links 只在首次登记的一端存一份，反向按需换算。 */
+  position?: string;
+  links?: SceneEdge[];
   /** 地点描述(简短客观) */
   desc?: string;
   createdAt: number;
@@ -575,11 +578,36 @@ export interface ProtagonistDelta {
   condition?: string;
 }
 
+export interface SceneRelation {
+  dir?: string; // 目标相对本地点的方向
+  rel?: '相邻' | '连通' | '相邻且连通';
+  via?: string;
+  condition?: string;
+  kind?: '普通' | '隐蔽' | '秘密';
+  way?: '双向' | '单向' | '反向';
+  closed?: boolean;
+}
+
+export interface SceneLinkDelta extends SceneRelation {
+  /** 数组表示多个同属性目标；单个跨区目标用 › 分隔。 */
+  to: string | string[];
+  targetId?: string; // 手动选择和跨聊天种子可直接指向同名目标
+  replace?: boolean;
+  remove?: boolean;
+}
+
+export interface SceneEdge extends SceneRelation {
+  targetId: string;
+  to: string;
+}
+
 /** 场景指令里单个地点的形状(AI / 手动共用) */
 export interface SceneDelta {
   /** 完整地理路径,由粗到细(如 ["王都","城西区","归雁客栈"]) */
   path: string[];
-  /** 地点描述(必填:写不出有意义描述的地点不记;重放时丢弃空描述节点) */
+  position?: string;
+  links?: SceneLinkDelta[];
+  /** 新地点必填，已有地点仅更新空间信息时可以省略 */
   desc?: string;
 }
 
@@ -603,9 +631,8 @@ export interface SceneReparent {
  * 避免多次操作合并到同一叶子后被固定的 add→update→reparent→remove 顺序打乱。
  */
 export type SceneOp =
-  | { op: 'add'; path: string[]; desc?: string }
-  | { op: 'update'; path: string[]; desc?: string }
-  | { op: 'reparent'; node: string[]; newPath: string[]; descs?: Record<string, string> }
+  | ({ op: 'add' | 'update' } & SceneDelta)
+  | ({ op: 'reparent'; followLocations?: boolean } & SceneReparent)
   | { op: 'remove'; path: string[] };
 
 /** AI 摘要返回的完整 JSON(协议保持不变:AI 只产 add/update/remove/resolve) */
