@@ -214,13 +214,72 @@ it('每条方位以行首地点为参照，合并同向、相邻及同属性通�
   const text = inject.buildStateInjectionText();
   expect(text).toContain('府　位于城中央。官署');
   expect(text).toContain('居室　位于府东侧，东侧有水池、花架，西北侧有库房，西侧有庭院');
-  expect(text).toContain('与花架、库房、庭院相邻，经木廊通往花架，经东侧连廊通往庭院。有书案');
+  expect(text).toContain('西侧有庭院。与花架、库房、庭院相邻。经木廊通往花架；经东侧连廊通往庭院。有书案');
   expect(text).toContain('### 所在区域与相关地点');
   expect(text).toContain('庭院　位于府中央。');
   expect(text).toContain('井口　位于庭院东北侧。');
   expect(text).not.toContain('方位与通路');
   expect(text.match(/东侧连廊/g)).toHaveLength(1);
   expect(ctx.chat).toEqual(before);
+});
+
+it('同向合并，只有相邻的通路说明留在相邻句，隐蔽通路和条件只标一次', () => {
+  const path = ['试验区域', 'A'];
+  useChat([message({ locationPath: path, scenes: { add: [
+    { ...room(path, '青石铺地，中央有一座铜钟。'), position: '中央', links: [
+      { to: 'B', dir: '北' },
+      { to: 'C', dir: '北', rel: '相邻', via: '北侧石廊' },
+      { to: 'D', dir: '东', rel: '连通', kind: '秘密', condition: '须持铜牌' },
+      { to: 'E', dir: '东', rel: '相邻且连通', via: '东侧夹道', kind: '隐蔽', condition: '仅夜间开放' },
+    ] }, ...['B', 'C', 'D', 'E'].map(name => room([path[0], name])),
+  ] } })]);
+  const row = inject.buildStateInjectionText().split('\n').find(line => line.startsWith('- A　'));
+  expect(row).toBe('- A　位于试验区域中央，北侧有B、C，东侧有D、E。与E相邻，与C相邻（北侧石廊）。'
+    + '与D连通（秘密，须持铜牌）；经东侧夹道通往E（隐蔽，仅夜间开放）。青石铺地，中央有一座铜钟。');
+});
+
+it('正院按方位、相邻、通路、描述分句，草稿沿用分组但不带隐蔽或秘密关系', () => {
+  const path = ['沈府', '正院'];
+  const rooms = ['正厅', '书房', '密室', '偏院', '门房', '花园', '客房', '茶室', '旧宅'];
+  useChat([message({ locationPath: path, scenes: { add: [
+    { ...room(path, '青石铺地，中央有一座铜钟。'), position: '中央', links: [
+      { to: '正厅', dir: '北' },
+      { to: '书房', dir: '北', rel: '相邻', via: '北侧石廊' },
+      { to: '密室', dir: '东', rel: '连通', kind: '秘密', condition: '须持铜牌' },
+      { to: '偏院', dir: '东', rel: '相邻且连通', via: '东侧夹道', kind: '隐蔽', condition: '仅夜间开放' },
+      { to: ['门房', '花园'], dir: '南', rel: '相邻' },
+      { to: ['客房', '茶室'], dir: '西', rel: '连通', via: '西侧长廊', condition: '须登记' },
+      { to: '旧宅', dir: '西', rel: '相邻且连通', closed: true },
+    ] }, ...rooms.map(name => room([path[0], name])),
+  ] } })]);
+  const row = inject.buildStateInjectionText().split('\n').find(line => line.startsWith('- 正院　'));
+  expect(row).toBe('- 正院　位于沈府中央，北侧有正厅、书房，东侧有密室、偏院，南侧有门房、花园，西侧有客房、茶室、旧宅。'
+    + '与偏院、门房、花园、旧宅相邻，与书房相邻（北侧石廊）。与密室连通（秘密，须持铜牌）；'
+    + '经东侧夹道通往偏院（隐蔽，仅夜间开放）；经西侧长廊通往客房、茶室（须登记）；原与旧宅连通，现已封闭。青石铺地，中央有一座铜钟。');
+  const index = buildSceneLocationIndex(memory.scenes);
+  const draft = buildSceneOverviewDraft(index, index.byId.get(sceneId(['沈府']))!);
+  expect(draft.split('\n')[0]).toBe('- 正院：中央，北侧有正厅、书房，南侧有门房、花园，西侧有客房、茶室、旧宅。'
+    + '与门房、花园、旧宅相邻，与书房相邻（北侧石廊）。经西侧长廊通往客房、茶室（须登记）；原与旧宅连通，现已封闭');
+});
+
+it('方位和相邻不影响同属性通路合并，通行条件、方向、通道、隐蔽性或封闭状态不同则分开', () => {
+  const path = ['中庭'];
+  const names = ['东阁', '西阁', '库房', '小径', '回廊', '侧室', '花园'];
+  const route = { via: '拱门', condition: '凭牌' };
+  useChat([message({ locationPath: path, scenes: { add: [
+    { ...room(path, '有井。'), links: [
+      { ...route, to: '东阁', rel: '相邻且连通', dir: '东' },
+      { ...route, to: '西阁', rel: '连通', dir: '西', kind: '普通', way: '双向' },
+      { ...route, to: '库房', rel: '连通', condition: '凭印' },
+      { ...route, to: '小径', rel: '连通', way: '单向' },
+      { ...route, to: '回廊', rel: '连通', via: '侧门' },
+      { ...route, to: '侧室', rel: '连通', kind: '隐蔽' },
+      { ...route, to: '花园', rel: '连通', closed: true },
+    ] }, ...names.map(name => room([name])),
+  ] } })]);
+  const row = inject.buildStateInjectionText().split('\n').find(line => line.startsWith('- 中庭　'));
+  expect(row).toBe('- 中庭　东侧有东阁，西侧有西阁。与东阁相邻。经拱门通往东阁、西阁（凭牌）；经拱门通往库房（凭印）；'
+    + '仅可经拱门单向通往小径（凭牌）；经侧门通往回廊（凭牌）；经拱门通往侧室（隐蔽，凭牌）；原经拱门通往花园，现已封闭（凭牌）。有井。');
 });
 
 it('合并通路只合并同属性，反向显示不改变封闭、条件、秘密或单向含义', () => {
@@ -234,7 +293,7 @@ it('合并通路只合并同属性，反向显示不改变封闭、条件、秘�
     { ...room(['城', '府', '侧门']), links: [{ to: '居室', rel: '连通', way: '反向' }] },
   ] } })]);
   const text = inject.buildStateInjectionText();
-  expect(text).toContain('东南侧有井口，与井口相邻');
+  expect(text).toContain('东南侧有井口。与井口相邻。');
   expect(text).toContain('原仅可从井口经石阶进入，现已封闭（秘密，凭牌）');
   expect(text).toContain('与木门、窗台连通');
   expect(text).toContain('仅可单向通往侧门');
@@ -401,7 +460,7 @@ it('大目录中查询连续路径只查看同名末端候选，地图不按每�
   const out = sceneContext(index, index.byId.get('scene:城/楼935/书房')!, '去楼937');
   expect(out).toContain('楼935');
   expect(out.match(/与[^，。\n]+连通/g)).toHaveLength(2);
-  expect(out).toContain('楼937　位于城内，与楼937 › 书房连通');
+  expect(out).toContain('楼937　位于城内。与楼937 › 书房连通');
   expect(get.mock.calls.length).toBeLessThan(scenes.length * 8);
 });
 
@@ -471,14 +530,14 @@ it('隐蔽方位、秘密相邻和通行条件各自保留，不给仅相邻关�
     { ...room(path), links: [
       { to: '厨房', rel: '相邻', dir: '东' },
       { to: '暗室', rel: '相邻', dir: '东', kind: '秘密', via: '壁板', condition: '凭令牌' },
+      { to: '阁楼', dir: '上' },
       { to: '夹层', dir: '上', kind: '隐蔽' },
+      { to: '墙洞', rel: '相邻', kind: '隐蔽', via: '隔墙' },
       { to: '后院', rel: '连通', via: '经木门', kind: '秘密', condition: '需持钥匙' },
-    ] }, ...['厨房', '暗室', '夹层', '后院'].map(name => room(['府', name])),
+    ] }, ...['厨房', '暗室', '阁楼', '夹层', '墙洞', '后院'].map(name => room(['府', name])),
   ] } })]);
   const text = inject.buildStateInjectionText();
-  expect(text).toContain('东侧有厨房，与厨房相邻');
-  expect(text).toContain('东侧有暗室，与暗室相邻（秘密，壁板，凭令牌）');
-  expect(text).toContain('上方有夹层（隐蔽）');
+  expect(text).toContain('东侧有厨房、暗室，上方有阁楼、夹层（隐蔽）。与厨房相邻，与暗室相邻（秘密，壁板，凭令牌）；与墙洞相邻（隐蔽，隔墙）。');
   expect(text).toContain('经木门通往后院（秘密，需持钥匙）');
   expect(text).not.toMatch(/通往暗室|经经|通道：|通行条件：/);
   const idx = buildSceneLocationIndex(memory.scenes);

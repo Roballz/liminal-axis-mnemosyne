@@ -6,55 +6,65 @@ function side(value: string) {
   return value === '中央' ? value : value + (['上', '下'].includes(value) ? '方' : '侧');
 }
 
-/** Shared by the summary prompt, map and draft. The map already names the source in the row heading. */
+// Keep notes on the most specific known fact. A via without a connection is only a note.
+function relationNotes(link: SceneRelation) {
+  const kind = link.kind === '普通' ? undefined : link.kind;
+  const via = link.rel?.includes('连通') ? undefined : link.via;
+  if (!kind && !via && !link.condition) return '';
+  return `（${[kind, via, link.condition].filter(Boolean).join('，')}）`;
+}
+
+function describeRoute(target: string, link: SceneRelation) {
+  const via = link.via ? (link.via.startsWith('经') ? link.via : '经' + link.via) : '';
+  const route = link.way === '反向' ? `仅可从${target}${via}进入`
+    : link.way === '单向' ? `仅可${via}单向通往${target}`
+    : via ? `${via}通往${target}` : `与${target}连通`;
+  return link.closed ? `原${route}，现已封闭` : route;
+}
+
+/** The summary prompt describes one source and target at a time. */
 export function describeRelation(source: string, target: string, link: SceneRelation) {
   const clause: string[] = [];
   if (link.dir) clause.push(`${side(link.dir)}有${target}`);
   if (link.rel?.includes('相邻')) clause.push(`与${target}相邻`);
-  const via = link.via ? (link.via.startsWith('经') ? link.via : '经' + link.via) : '';
-  if (link.rel?.includes('连通')) {
-    const route = link.way === '反向' ? `仅可从${target}${via}进入`
-      : link.way === '单向' ? `仅可${via}单向通往${target}`
-      : via ? `${via}通往${target}` : `与${target}连通`;
-    clause.push(link.closed ? `原${route}，现已封闭` : route);
-  }
-  // A route note on adjacency alone must not assert a connection.
-  const notes = [link.kind !== '普通' && link.kind, !link.rel?.includes('连通') && link.via, link.condition].filter(Boolean);
-  return source + clause.join('，') + (notes.length ? `（${notes.join('，')}）` : '');
+  if (link.rel?.includes('连通')) clause.push(describeRoute(target, link));
+  return source + clause.join('，') + relationNotes(link);
 }
 
-// An annotated edge has its own complete clause, so a secret direction or condition
-// cannot become public when another edge shares its direction or adjacency.
-function describeLocationRelations(relations: { name: string; link: SceneRelation }[]): string[] {
-  if (!relations.length) return [];
+/** Group each type of fact independently, retaining first-seen order within each sentence. */
+function describeLocation(placement: string, relations?: { name: string; link: SceneRelation }[]): string {
+  if (!relations?.length) return placement;
   const directions = new Map<string, string[]>();
   const adjacent: string[] = [];
+  const annotated: string[] = [];
   const groups = new Map<string, { link: SceneRelation; names: string[] }>();
   for (const { name, link } of relations) {
-    const kind = link.kind === '普通' ? undefined : link.kind;
     const connected = link.rel?.includes('连通');
-    const separate = !!(kind || link.condition || link.closed || (!connected && link.via));
-    if (!separate) {
-      if (link.dir) {
-        const names = directions.get(link.dir) ?? [];
-        names.push(name);
-        directions.set(link.dir, names);
-      }
-      if (link.rel?.includes('相邻')) adjacent.push(name);
-      if (!connected) continue;
+    const notes = connected ? '' : relationNotes(link);
+    if (link.dir) {
+      const names = directions.get(link.dir) ?? [];
+      names.push(link.rel ? name : name + notes);
+      directions.set(link.dir, names);
     }
-    const key = JSON.stringify([separate && link.dir, separate && link.rel, link.way ?? '双向',
-      kind, link.via, link.condition, !!link.closed]);
-    const group = groups.get(key) ?? { link: separate ? link : { ...link, dir: undefined, rel: '连通' }, names: [] };
+    if (link.rel?.includes('相邻')) {
+      if (notes) annotated.push(`与${name}相邻${notes}`);
+      else adjacent.push(name);
+    }
+    if (!connected) continue;
+    const key = JSON.stringify([link.way ?? '双向', link.kind ?? '普通', link.via, link.condition, !!link.closed]);
+    const group = groups.get(key) ?? { link, names: [] };
     group.names.push(name);
     groups.set(key, group);
   }
-  const facts = Array.from(directions, ([dir, names]) => `${side(dir)}有${names.join('、')}`);
-  if (adjacent.length) facts.push(`与${adjacent.join('、')}相邻`);
+  const position = placement ? [placement] : [];
+  for (const [dir, names] of directions) position.push(`${side(dir)}有${names.join('、')}`);
+  const ordinary = adjacent.length ? `与${adjacent.join('、')}相邻` : '';
+  const adjacency = [ordinary, annotated.join('；')].filter(Boolean).join('，');
+  const routes: string[] = [];
   for (const { link, names } of groups.values()) {
-    facts.push(describeRelation('', names.join('、'), link));
+    routes.push(describeRoute(names.join('、'), link) + relationNotes(link));
   }
-  return facts;
+  return [position.join('，'), adjacency, routes.join('；')].filter(Boolean).join('。');
 }
 
 /** Keep only remote nodes in this tree; anchor a detached subtree to its nearest shown parent. */
@@ -126,10 +136,9 @@ export function buildSceneOverviewDraft(index: SceneLocationIndex, region: MemSc
   const stack = [{ node: region, depth: 0 }];
   while (stack.length) {
     const { node, depth } = stack.pop()!;
-    const facts = describeLocationRelations(relations.get(node.id) ?? []);
     const placement = depth && node.position ? side(node.position) : '';
-    const detail = [...(placement ? [placement] : []), ...facts];
-    if (depth || detail.length) lines.push(`${'  '.repeat(Math.max(0, depth - 1))}- ${node.name}${detail.length ? '：' + detail.join('，') : ''}`);
+    const detail = describeLocation(placement, relations.get(node.id));
+    if (depth || detail) lines.push(`${'  '.repeat(Math.max(0, depth - 1))}- ${node.name}${detail ? '：' + detail : ''}`);
     const children = byParent.get(node.id) ?? [];
     for (let i = children.length - 1; i >= 0; i--) stack.push({ node: children[i], depth: depth + 1 });
   }
@@ -240,14 +249,16 @@ export function sceneContext(index: SceneLocationIndex, current: MemScene | null
   for (const s of byId.values()) {
     const hasDetail = detailed.has(s.id);
     const medium = local.has(s.id);
-    const facts = related.has(s.id) ? describeLocationRelations(related.get(s.id)!) : [];
+    const relations = related.get(s.id);
     const desc = hasDetail ? s.desc?.replace(/[\r\n]+/g, ' ').trim() : '';
-    if (hasDetail || (medium && s.position) || facts.length) {
+    let placement = '';
+    if (hasDetail || (medium && s.position) || relations?.length) {
       const parent = byId.get(s.parentId);
-      if (parent) facts.unshift(`位于${label(parent)}${s.position ? side(s.position) : '内'}`);
+      if (parent) placement = `位于${label(parent)}${s.position ? side(s.position) : '内'}`;
     }
-    if (facts.length || desc) {
-      const row = `- ${label(s)}　${facts.length ? facts.join('，') + '。' : ''}${desc || ''}`;
+    const facts = describeLocation(placement, relations);
+    if (facts || desc) {
+      const row = `- ${label(s)}　${facts ? facts + '。' : ''}${desc || ''}`;
       if (chain.has(s.id)) lines.push(row);
       else group(nearby, s.parentId).rows.push(row);
     } else if (!chain.has(s.id)) {
