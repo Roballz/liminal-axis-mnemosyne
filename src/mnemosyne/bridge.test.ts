@@ -1705,7 +1705,7 @@ async function nativeEditFixture() {
         value: text, matches: () => true, closest: () => ({ getAttribute: () => String(floor) }),
     } } as unknown as Event);
     const tap = () => captureClick!({ isTrusted: true, target: { closest: () => null } } as unknown as Event);
-    return { emit, original, click, type, tap, close };
+    return { emit, original, click, type, tap, close, captureClick };
 }
 
 test.each(['migrated', 'generated'] as const)('native edit keeps the edited floor and its link through approval and manual revision (%s)', async kind => {
@@ -2457,5 +2457,47 @@ test.each(['body', 'swipe', 'generation', 'closed', 'chat'])('review refuses a c
         if (change === 'chat') ctx.chat = structuredClone(ctx.chat);
         await expect(preview.confirm(() => change !== 'closed')).rejects.toThrow('重新核对');
         expect(reply.extra).toEqual(original);
+    } finally { close(); }
+});
+
+test.each(['macro', 'keyboard', 'auto-save'] as const)('completed reply without summary archives TT %s save once without a dialog', async mode => {
+    const { emit, type, close, captureClick } = await nativeEditFixture();
+    try {
+        const reply = await completedTail(emit);
+        const sync = vi.spyOn(canonical, 'synchronize'), review = vi.spyOn(bridge, 'syncedEditReview');
+        const saved = '实际入库文字', raw = mode === 'keyboard' ? saved : '  {{user}}  ';
+        type(3, raw);
+        if (mode === 'auto-save') reply.mes = reply.swipes[0] = saved;
+        if (mode !== 'keyboard') {
+            const element = { getAttribute: () => '3', querySelector: () => editor };
+            const editor = { value: raw, id: 'curEditTextarea', isConnected: true, closest: () => element };
+            const button = { closest: () => element };
+            captureClick!({ isTrusted: true, target: { closest: () => button } } as unknown as Event);
+        }
+        reply.mes = reply.swipes[0] = saved;
+        await emit('MESSAGE_EDITED', 3); await emit('MESSAGE_UPDATED', 3);
+        expect(reply.extra!.mnemosyne_reply_finality_v1).toMatchObject({ state: 'edited', swipe: 0 });
+        await vi.waitFor(() => expect(dailyState.pending).toBe(false));
+        await serializeDailyActivation(async () => {});
+        const view = await capture(lib, dailyState.branch);
+        expect(view.sources.get(view.refs[3].revision)?.content).toBe(saved);
+        expect(sync).toHaveBeenCalledOnce(); expect(review).not.toHaveBeenCalled();
+        expect(summaryEditPrompt.open).toBe(false);
+    } finally { close(); }
+});
+
+test.each(['changed', 'wrong-swipe', 'error', 'aborted'])('trusted input cannot approve a %s reply by keyboard', async mode => {
+    const { type, emit, close } = await nativeEditFixture();
+    try {
+        const reply = await completedTail(emit);
+        if (mode === 'aborted') (reply.extra!.mnemosyne_reply_finality_v1 as any).state = 'aborted';
+        if (mode === 'changed') reply.mes = '未经确认的修改';
+        const text = mode === 'error' ? '[API Error] 合成错误' : '手动编辑';
+        type(3, text);
+        if (mode === 'wrong-swipe') reply.swipe_id = 1;
+        reply.mes = reply.swipes[reply.swipe_id] = text;
+        await emit('MESSAGE_EDITED', 3); await emit('MESSAGE_UPDATED', 3);
+        await expect(syncDaily()).rejects.toThrow('暂不归档');
+        expect(summaryEditPrompt.open).toBe(false);
     } finally { close(); }
 });

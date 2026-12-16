@@ -82,9 +82,9 @@ function seedLeafIds(): Set<string> {
 // keep old views (and their body strings) alive across chats.
 const indexedLeaves = new WeakMap<ReturnType<typeof canonicalLeaves>, { identity: string; leaves: LeafForIndex[] }>();
 /** 扫当前 chat 收集所有有效叶子的索引素材(种子叶子除外)。 */
-export function collectLeaves(chat: STMessage[]): LeafForIndex[] {
+export function collectLeaves(chat: STMessage[], snapshot?: ReturnType<typeof canonicalLeaves>): LeafForIndex[] {
   if (dailyInstalled()) {
-    const projection = canonicalLeaves(), identity = embeddingIdentity();
+    const projection = snapshot ?? canonicalLeaves(), identity = embeddingIdentity();
     const cached = indexedLeaves.get(projection);
     if (cached?.identity === identity) return cached.leaves;
     const leaves = projection.map(leaf => ({ ...leaf, docHash: `${leaf.docHash}:${identity}` }));

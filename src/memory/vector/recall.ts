@@ -5,7 +5,7 @@ import type { SummaryTags } from '../contextTags';
 import { memory } from '../store';
 import { sameSourceSnapshot } from '../source-snapshot';
 import { toast } from '@/st/toast';
-import { dailyInstalled, hostScope, syncDaily, canonicalLeaves, recallHostVersion, syncedEventProjection, newerRecallProjection } from '@/mnemosyne/bridge';
+import { dailyInstalled, hostScope, syncDaily, canonicalLeaves, recallHostVersion, syncedEventProjection, newerRecallProjection, swipeRecallPrefix } from '@/mnemosyne/bridge';
 import { activeLibrary } from '@/mnemosyne/db';
 import { current } from '@/mnemosyne/canonical';
 import { fingerprint as digest } from '@/mnemosyne/model';
@@ -82,11 +82,11 @@ function sourceLabel(hit: HybridHit, selfScope: string | null): string {
 }
 
 /** 当前保留窗口内、已发全文的叶子 id(召回要排除它们,避免与全文重复)。 */
-function windowLeafIds(chat: STMessage[]): string[] {
+function windowLeafIds(chat: STMessage[], snapshot?: ReturnType<typeof canonicalLeaves>): string[] {
   const keepStart = resolveKeepStart(chat);
   const ids: string[] = [];
   // Snapshot once, never reserialize the full archive and scan all leaves per floor.
-  const canonicalByFloor = dailyInstalled() ? new Map(canonicalLeaves().map(l => [l.msgIndex, l.leafId])) : null;
+  const canonicalByFloor = dailyInstalled() ? new Map((snapshot ?? canonicalLeaves()).map(l => [l.msgIndex, l.leafId])) : null;
   for (let i = 0; i < chat.length; i++) {
     if (chat[i]?.extra?.bbs_omit) continue;
     if (chat[i]?.is_system === true && (!apiSettings.autoHideEnabled || i < keepStart)) continue;
@@ -222,10 +222,17 @@ function buildRecallCacheKey(chat: STMessage[], cfg: typeof apiSettings.vector.r
   return `${chatId}|${userIdx}|${fnv1a(userText)}|${fnv1a(aiText)}|${recallParamFingerprint(cfg)}`;
 }
 
+export interface RecallResult {
+  status: '跳过' | '无需召回' | '未命中' | '复用缓存' | '召回完成' | '降级召回' | '召回失败' | '已取消';
+  reason?: string;
+  text?: string;
+}
 interface ActiveRecall {
   key: string;
   controller: AbortController;
-  promise: Promise<void>;
+  promise: Promise<RecallResult>;
+  result?: RecallResult;
+  forGeneration: boolean;
   chat: STMessage[];
   scope: string;
   visibleSummaries: Set<string>;
@@ -253,8 +260,9 @@ export function interruptRecallForSummary(action: '重新生成' | '编辑' | '�
   if (!run || run.controller.signal.aborted || !recallDebug.status.startsWith('进行中') ||
       getContext()?.chat !== run.chat || hostScope() !== run.scope) return;
   const reason = `因${action}摘要，本次记忆召回已中断`;
+  run.result = { status: '已取消', reason };
   cancelActiveRecall(reason);
-  toast(reason, 'warning');
+  if (!run.forGeneration) toast(reason, 'warning');
 }
 
 /** 只保留一次窗口同步意图，执行时再按当前聊天计算范围。摘要写入不等待召回。 */
@@ -313,32 +321,33 @@ export function clearRecallInjection(reason = '聊天、记忆或设置已改变
 }
 
 /** 仅由当前生成入口传入；单独召回时自行同步。 */
-export type RecallArchive = { view: Awaited<ReturnType<typeof syncDaily>> } | { error: unknown };
+export type RecallArchive = { view: Awaited<ReturnType<typeof syncDaily>> } | { error: unknown; prefix?: boolean };
 
 /**
  * 执行一次阻塞召回并写注入槽。在生成拦截器放行路径里 await。
  * 失败只影响本次召回，基础记忆由生成入口独立核验。
  */
-export async function runVectorRecall(signal?: AbortSignal, archive?: RecallArchive): Promise<void> {
+export async function runVectorRecall(signal?: AbortSignal, archive?: RecallArchive): Promise<RecallResult> {
   if (!recallActiveHere()) {
     clearRecallInjection();
-    return;
+    return { status: '跳过' };
   }
   const database = currentVectorDb();
-  if (!database) return;
+  if (!database) return { status: '跳过' };
 
   const ctx = getContext();
   const chat = ctx?.chat ?? [];
   const fn = ctx?.setExtensionPrompt;
-  if (typeof fn !== 'function' || !chat.length) return;
+  if (!chat.length) return { status: '跳过' };
+  if (typeof fn !== 'function') return { status: '召回失败', reason: '宿主注入接口不可用' };
 
   // 同一轮重复进入必须一起等待；新一轮则取消旧任务，不能被悬挂的布尔锁直接放行。
   const key = JSON.stringify([database, currentChatId(), recallHostVersion(), apiSettings.vector,
     apiSettings.keepRecent, apiSettings.autoHideEnabled, apiSettings.customStripTags, apiSettings.bodyStartTag, apiSettings.bodyEndTag]);
   if (activeRecall?.key === key && !activeRecall.controller.signal.aborted) return activeRecall.promise;
   cancelActiveRecall('已开始新一轮召回，旧任务已取消');
-  const run: ActiveRecall = { key, chat, scope: hostScope(), visibleSummaries: new Set(),
-    controller: new AbortController(), promise: Promise.resolve() };
+  const run: ActiveRecall = { key, chat, scope: hostScope(), visibleSummaries: new Set(), forGeneration: !!archive,
+    controller: new AbortController(), promise: Promise.resolve({ status: '已取消' }) };
   activeRecall = run;
   const onAbort = () => run.controller.abort(new Error('召回已取消'));
   signal?.addEventListener('abort', onAbort, { once: true });
@@ -354,6 +363,8 @@ export async function runVectorRecall(signal?: AbortSignal, archive?: RecallArch
     for (const key of ['summaryStatus', 'knowledgeStatus'] as const)
       if (['待检索', '已命中', '已注入', '降级注入'].includes(recallDebug[key] ?? '')) recallDebug[key] = '未注入';
     const stage = recallDebug.status.replace('进行中…', '');
+    const reason = ['归档', '补索引', '检索', '重排', 'Query 重写', 'embedding'].includes(stage) ? stage : '召回异常';
+    run.result = signal?.aborted ? { status: '已取消' } : { status: '召回失败', reason };
     recallDebug.detail = error instanceof Error ? error.message : String(error);
     setRecallStatus(signal?.aborted ? '召回失败：已取消' : `召回失败：${stage.includes('embedding') ? 'embedding' : stage.includes('Query') ? 'Query' : '请看详情'}`);
     // 宿主写槽异常也必须经过 finally 释放本轮，不能留下永久占用。
@@ -377,7 +388,8 @@ export async function runVectorRecall(signal?: AbortSignal, archive?: RecallArch
         engineActiveHere() && apiSettings.autoHideEnabled) {
       return run.hideAfterRecall().catch(error => console.warn('[柏宝书] 召回后同步隐藏失败', error));
     }
-  });
+  }).then(() => run.controller.signal.aborted ? { status: '已取消', reason: run.result?.reason } as const
+    : run.result ?? { status: '召回失败', reason: '召回期间内容已变' } as const);
   return run.promise;
 }
 
@@ -399,14 +411,16 @@ async function executeVectorRecall(run: ActiveRecall, archive?: RecallArchive): 
     if (error) recallDebug.detail += `${String(error)}\n`;
   };
   let canonicalView: Awaited<ReturnType<typeof syncDaily>> | null = null;
+  const prefix = archive && 'error' in archive && archive.prefix ? swipeRecallPrefix() : undefined;
   let canonicalLib: Awaited<ReturnType<typeof activeLibrary>> | null = null;
   let preparedEvents: EventCard[] | undefined;
   if (dailyInstalled()) {
     setRecallStatus('进行中…归档');
     try {
-      if (archive && 'error' in archive) throw archive.error;
+      if (prefix) { canonicalView = prefix.view; preparedEvents = prefix.cards; }
+      else if (archive && 'error' in archive) throw archive.error;
       // 生成入口刚核验过的同一档案无需再读库、刷新注入。来源发生变化则重新同步。
-      if (archive) {
+      if (archive && 'view' in archive) {
         const lib = await activeLibrary();
         signal.throwIfAborted();
         const projection = syncedEventProjection(lib, archive.view);
@@ -436,20 +450,20 @@ async function executeVectorRecall(run: ActiveRecall, archive?: RecallArchive): 
   const settingsAtStart = settingsKey();
   const sourceKey = buildRecallCacheKey(chat, cfg);
   // 本轮候选与关联数据固定；可见近期补摘不加入本轮，也不改写已选旧记忆。
-  const excluded = new Set(windowLeafIds(chat));
-  const eligibleLeaves = (currentChat = recallInputChat(getContext()?.chat ?? []), omitted = new Set(windowLeafIds(currentChat))) => {
-    return collectLeaves(currentChat).filter(l => !omitted.has(l.leafId) &&
+  const canonicalAtStart = prefix?.leaves ?? canonicalLeaves();
+  const excluded = new Set(windowLeafIds(chat, canonicalAtStart));
+  const eligibleLeaves = (currentChat: STMessage[], projection: typeof canonicalAtStart, omitted = new Set(windowLeafIds(currentChat, projection))) => {
+    return collectLeaves(currentChat, projection).filter(l => !omitted.has(l.leafId) &&
       (!dailyInstalled() || (l.msgIndex >= 0 && l.msgIndex < currentChat.length)));
   };
-  const leaves = eligibleLeaves(chat, excluded);
-  const canonicalAtStart = canonicalLeaves();
+  const leaves = eligibleLeaves(chat, canonicalAtStart, excluded);
   const now = latestStoryTime(chat);
-  const leafFingerprint = (items = eligibleLeaves(), projection = canonicalLeaves()) => {
+  const leafFingerprint = (projection = canonicalLeaves(), items = eligibleLeaves(recallInputChat(getContext()?.chat ?? []), projection)) => {
     const tags = new Map(projection.map(l => [l.leafId, l.tags]));
     return JSON.stringify(items.map(l => [l.leafId, l.docHash, l.payloadHash, l.msgIndex,
       dailyInstalled() ? tags.get(l.leafId) : getLeaf(getContext()?.chat?.[l.msgIndex])?.tags]));
   };
-  const leafVersion = leafFingerprint(leaves, canonicalAtStart);
+  const leafVersion = leafFingerprint(canonicalAtStart, leaves);
   const stillCurrent = () => (!dailyInstalled() || (canonicalHost === recallHostVersion() && canonicalPolicy === JSON.stringify(dailySettings))) && !signal.aborted && epoch === recallEpoch && recallActiveHere() &&
     currentVectorDb() === database && currentChatId() === sourceChat && settingsKey() === settingsAtStart && JSON.stringify(recallScopes()) === JSON.stringify(scopes) &&
     (dailyInstalled() || (buildRecallCacheKey(getContext()?.chat ?? [], cfg) === sourceKey && leafFingerprint() === leafVersion));
@@ -457,7 +471,8 @@ async function executeVectorRecall(run: ActiveRecall, archive?: RecallArchive): 
   const relevantEvents = (cards: EventCard[]) => cards.filter(c => c.members.some(m => localById.has(m.memory)));
   let eventCards: EventCard[] = [];
   if (canonicalView) {
-    try { eventCards = relevantEvents(preparedEvents ?? (await eventView(canonicalLib!, canonicalView)).cards); }
+    try { eventCards = relevantEvents(preparedEvents ?? (await eventView(canonicalLib!, canonicalView, false, undefined, false,
+      { validity: prefix?.validity })).cards); }
     catch (error) { signal.throwIfAborted(); failSummary('事件读取失败', error); canonicalView = null; }
   }
   if (!stillCurrent()) return;
@@ -474,7 +489,9 @@ async function executeVectorRecall(run: ActiveRecall, archive?: RecallArchive): 
   const knowledgeWanted = eligibleKnowledge(files, knowledgeConfig).length > 0;
   recallDebug.knowledgeStatus = !knowledgeStoreReady ? '读取失败' : knowledgeWanted ? '待检索' : knowledgeConfig.enabled ? '无可用索引' : '未启用';
   if (!summaryWanted && !knowledgeWanted) {
-    setRecallStatus(summaryFailure || !knowledgeStoreReady ? '召回失败' : '无需召回');
+    run.result = summaryFailure || !knowledgeStoreReady ? { status: '召回失败', reason: summaryFailure || '知识库读取失败' }
+      : { status: '无需召回' };
+    setRecallStatus(run.result.status);
     return;
   }
   // 使用实际召回依赖的指纹，既允许同轮重 roll，又拒绝来源/权限/候选变化后的旧文本。
@@ -519,18 +536,19 @@ async function executeVectorRecall(run: ActiveRecall, archive?: RecallArchive): 
     }
   }
   if (cached && reuse) {
-    if (!stillCurrent()) return;
+    if (!stillCurrent() || (prefix && !prefix.current())) return;
     fn(RECALL_INJECT_KEY, cached.text, IN_CHAT, recallInjectionDepth(), false, ROLE_SYSTEM, null);
     restoreRecallDebug(cached.debug);
     knowledgeDebug.hits = [];
     knowledgeDebug.status = '复用缓存';
     setRecallStatus('复用缓存');
+    run.result = { status: '复用缓存', text: cached.text };
     return;
   }
   // 召回前先补齐窗口外缺失的向量索引(载入老聊天/向量后开 → 旧叶子可能从未索引),
   // 否则这些旧剧情会直接漏召回。只阻塞窗口外,窗口内交给防抖增量。
   let summaryReady = summaryWanted;
-  if (summaryWanted) {
+  if (summaryWanted && !prefix) {
     setRecallStatus('进行中…补索引');
     try { await ensureRecallIndex(signal, !!canonicalView); }
     catch (error) {
@@ -723,6 +741,7 @@ async function executeVectorRecall(run: ActiveRecall, archive?: RecallArchive): 
       if (canonicalLib !== lib) throw new Error('档案已改变');
       if (!await current(lib, canonicalView)) {
         signal.throwIfAborted();
+        if (prefix) throw new Error('前情档案已改变');
         const published = newerRecallProjection(lib, canonicalView);
         const latest = published?.view ?? await syncDaily();
         if (!stillCurrent()) return;
@@ -741,7 +760,7 @@ async function executeVectorRecall(run: ActiveRecall, archive?: RecallArchive): 
       summaryText = eventText = ''; selected = []; ranked = []; tiers.clear();
     }
   }
-  if (!stillCurrent()) return;
+  if (!stillCurrent() || (prefix && !prefix.current())) return;
   const text = [summaryText, eventText, knowledgeText].filter(Boolean).join('\n\n');
   recallDebug.summaryStatus = summaryText ? (degraded.length ? '降级注入' : '已注入')
     : summaryFailure || (summaryWanted ? '未命中' : '无需召回');
@@ -757,7 +776,9 @@ async function executeVectorRecall(run: ActiveRecall, archive?: RecallArchive): 
   fn(RECALL_INJECT_KEY, text, IN_CHAT, recallInjectionDepth(), false, ROLE_SYSTEM, null);
   setRecallInjected(text);
   const failed = degraded.length > 0 || knowledgeFailed;
-  setRecallStatus(text ? (failed ? '降级召回' : '召回完成') : failed ? '召回失败' : '未命中');
+  run.result = { status: text ? (failed ? '降级召回' : '召回完成') : failed ? '召回失败' : '未命中',
+    text, reason: failed ? degraded.join('、') || '知识库检索失败' : undefined };
+  setRecallStatus(run.result.status);
   // 仅缓存成功结果。saveRecallCache 同步序列化快照，无需先对整个面板做一次 JSON 往返。
   if (cacheKey && !degraded.length && knowledgeStoreReady && !knowledgeFailed && !bm25Failed && !ranked.some(h => h.rerankFallback) &&
     (!summaryWanted || summaryReady)) saveRecallCache({ key: cacheKey, text, debug: recallDebug });

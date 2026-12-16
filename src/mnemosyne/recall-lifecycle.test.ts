@@ -541,7 +541,7 @@ test.each(['off', 'active', 'no-db', 'no-scope'] as const)('生成前基础注�
   if (mode !== 'active') expect(embed.embedTexts).not.toHaveBeenCalled();
 });
 
-test('生成前归档失败不复用 swipe 已撤销的摘要，仍按原策略放行', async () => {
+test('生成前归档失败不复用 swipe 已撤销的摘要，暂停正文', async () => {
   api.apiSettings.vector.enabled = false;
   ctx.chat.push(message(false, '本轮回答')); scheduleDaily(); await syncDaily();
   ctx.chat.at(-1)!.mes = '新的 swipe'; ctx.chat.at(-1)!.swipe_id = 1; scheduleDaily();
@@ -550,7 +550,7 @@ test('生成前归档失败不复用 swipe 已撤销的摘要，仍按原策略�
   const abort = vi.fn(), warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
   await prepareGeneration(abort, 'swipe');
   expect(warning).toHaveBeenCalled();
-  expect(abort).not.toHaveBeenCalled();
+  expect(abort).toHaveBeenCalledWith(true);
   expect(promptText('mnemosyne_memory_history')).toBe('');
   expect(promptText('mnemosyne_memory_state')).toContain('合成庭院');
 });
@@ -572,7 +572,7 @@ test('archived body text stays out of live guard keys and the persistent recall 
   expect(hostVersion()).not.toBe(before);
 });
 
-test.each(['normal', 'regenerate'])('%s 仅摘要召回时 Query 失败，仍注入前情、事件、状态和时间提示', async type => {
+test.each(['normal', 'regenerate'])('%s 仅摘要召回时 Query 失败，暂停正文并保留前情、事件、状态和时间提示', async type => {
   vi.mocked(rewrite.rewriteQuery).mockRejectedValueOnce(new Error('合成 Query 超时'));
   const abort = vi.fn();
   await prepareGeneration(abort, type);
@@ -581,5 +581,5 @@ test.each(['normal', 'regenerate'])('%s 仅摘要召回时 Query 失败，仍注
   expect(injected()).toBe('');
   expectBaseInjection();
   expect(promptText('mnemosyne_time_tag')).toBeTruthy();
-  expect(abort).not.toHaveBeenCalled();
+  expect(abort).toHaveBeenCalledWith(true);
 });

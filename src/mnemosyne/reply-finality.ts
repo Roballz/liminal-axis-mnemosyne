@@ -66,7 +66,7 @@ export class ReplyFinality {
     revision = 0;
     private epoch = Date.now();
     private run?: Run;
-    private edit?: { scope: string; chat: ReplyMessage[]; floor: number; message: ReplyMessage; swipe: number; expires: number; expectedText: string; text?: string };
+    private edit?: { scope: string; chat: ReplyMessage[]; floor: number; message: ReplyMessage; swipe: number; expires: number; expectedText: string; text?: string; prior?: string };
     private writes = new Set<Promise<unknown>>();
     private editSerial = 0;
     private verified = new WeakMap<ReplyMessage, VerifiedReply>();
@@ -207,12 +207,23 @@ export class ReplyFinality {
     cancelEdit() { this.edit = undefined; this.editSerial++; }
     // Unrelated taps cannot revoke a save TT has already acknowledged via EDITED.
     cancelUnmatchedClick() { if (this.edit && this.edit.text === undefined) this.cancelEdit(); }
-    editStarted(floor?: number) {
-        const h = this.host(), intent = this.edit, m = typeof floor === 'number' ? h.chat[floor] : undefined;
+    editStarted(floor?: number, native?: { before: string; keyboard: boolean }) {
+        const h = this.host(), m = typeof floor === 'number' ? h.chat[floor] : undefined;
+        // A keyboard save needs trusted editor input. A transformed save needs
+        // the same live TT editor. Neither can approve a quarantined reply.
+        const keyboard = !this.edit && native?.keyboard;
+        if (keyboard && m && floor !== undefined) this.confirmEdit(floor, m.mes);
+        const intent = this.edit;
         if (!intent) return;
         if (intent.floor !== floor && (intent.text !== undefined || Date.now() <= intent.expires)) return false;
         if (!m || Date.now() > intent.expires || intent.scope !== h.scope || intent.chat !== h.chat ||
-            intent.floor !== floor || intent.message !== m || intent.swipe !== swipe(m) || intent.expectedText !== m.mes) { this.edit = undefined; return; }
+            intent.floor !== floor || intent.message !== m || intent.swipe !== swipe(m)) { this.edit = undefined; return; }
+        if (intent.text !== undefined) return intent.text === m.mes ? undefined : false;
+        if (keyboard || intent.expectedText !== m.mes) {
+            if (!native || !m.mes.trim() || hasTTErrorMarker(m.mes, h.errorLabel) ||
+                (m.swipes && m.swipes[swipe(m)] !== m.mes)) { this.edit = undefined; return; }
+            intent.prior = native.before;
+        }
         intent.text = m.mes;
     }
     async edited(floor?: number) {
@@ -224,7 +235,7 @@ export class ReplyFinality {
         const h = this.host(), m = h.chat[floor];
         if (!m || intent.scope !== h.scope || intent.chat !== h.chat || intent.message !== m ||
             intent.swipe !== swipe(m) || intent.text !== m.mes) return;
-        return this.track(this.accept(h, floor));
+        return this.track(this.accept(h, floor, undefined, intent.prior));
     }
     confirmReviewed(blocker: ReplyBlocker, text: string, current: () => boolean) {
         const h = this.host(), m = h.chat[blocker.floor];
@@ -237,7 +248,7 @@ export class ReplyFinality {
         void write.then(() => this.writes.delete(write), () => this.writes.delete(write));
         return write;
     }
-    private async accept(h: ReplyHost, floor: number, current = () => true) {
+    private async accept(h: ReplyHost, floor: number, current = () => true, prior?: string) {
         const m = h.chat[floor];
         if (!assistant(m) || this.uncreatedSwipe(m)) return;
         const run = this.current(), serial = this.editSerial;
@@ -257,6 +268,11 @@ export class ReplyFinality {
         // Do not expose an empty edited receipt to a concurrent render or archive.
         // Until the exact text is verified, keep the original quarantine intact.
         const sameTarget = this.targetCurrent(h, floor, true);
+        if (prior !== undefined) {
+            const receipt = m.extra?.[REPLY_FINALITY_KEY] as Receipt | undefined;
+            if (receipt?.version !== 1 || !['complete', 'edited'].includes(receipt.state) ||
+                receipt.swipe !== swipe(m) || receipt.hash !== await fingerprint(prior) || !sameTarget()) return;
+        }
         const hash = await fingerprint(m.mes), now = this.host();
         if (serial !== this.editSerial || this.current() !== run || !sameTarget() || !current() ||
             (now.processor && now.processor !== h.processor) ||

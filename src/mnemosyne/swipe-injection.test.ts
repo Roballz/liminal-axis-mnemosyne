@@ -1,4 +1,8 @@
 import 'fake-indexeddb/auto';
+import { bindPromptCheck, generationPauses, clearGenerationPauses, exportGenerationPauses } from '@/memory/generation-diagnostics';
+import * as indexing from '@/memory/vector/index';
+import * as lexical from '@/memory/vector/bm25';
+import * as vector from '@/memory/vector/store';
 import { beforeEach, afterEach, test, expect, vi } from 'vitest';
 import { apiSettings } from '@/api/settings';
 import { prepareGeneration } from '@/memory/generation';
@@ -283,10 +287,12 @@ async function queryFailureSetup(type: string) {
     return { slots, request };
 }
 
-test.each(['normal', 'regenerate', 'swipe'])('%s Query 失败只清召回，保留有效的顶部高层前情', async type => {
+test.each(['normal', 'regenerate', 'swipe'])('%s Query 失败暂停生成，保留有效的顶部高层前情', async type => {
     const { slots, request } = await queryFailureSetup(type);
     request.mockResolvedValueOnce(new Response('合成故障', { status: 503 }));
-    await prepareGeneration(vi.fn(), type);
+    const abort = vi.fn();
+    await prepareGeneration(abort, type);
+    expect(abort).toHaveBeenCalledWith(true);
     expect(recallDebug.status).toContain('召回失败：Query');
     expect(slots.mnemosyne_vector_recall.value).toBe('');
     expect(slots.mnemosyne_memory_history).toMatchObject({ depth: 9999, value: expect.stringContaining('合成高层前情') });
@@ -298,7 +304,9 @@ test.each(['normal', 'regenerate', 'swipe'])('%s Query 失败时补回等待中�
         delete slots.mnemosyne_memory_history;
         throw new Error('合成 Query 超时');
     });
-    await prepareGeneration(vi.fn(), type);
+    const abort = vi.fn();
+    await prepareGeneration(abort, type);
+    expect(abort).toHaveBeenCalledWith(true);
     expect(recallDebug.status).toContain('召回失败：Query');
     expect(slots.mnemosyne_memory_history?.value).toContain('合成高层前情');
     expect(slots.mnemosyne_vector_recall.value).toBe('');
@@ -436,4 +444,125 @@ test('重新生成在 Query 中途换绑档案，放行前不沿用旧前情', a
     expect(request).toHaveBeenCalledOnce();
     expect(slots.mnemosyne_memory_history.value).toBe('');
     expect(slots.mnemosyne_vector_recall.value).toBe('');
+});
+
+function installGuard() {
+    const slots: NonNullable<STContext['extensionPrompts']> = {};
+    ctx.extensionPrompts = slots;
+    vi.mocked(ctx.setExtensionPrompt!).mockImplementation((key, value, position, depth) => { slots[key] = { value, depth, position }; });
+    ctx.eventTypes.GENERATE_AFTER_DATA = 'final-prompt';
+    const stop = ctx.stopGeneration = vi.fn(() => true);
+    const warning = vi.fn();
+    Object.assign(window, { toastr: { warning } });
+    bindPromptCheck(ctx); clearGenerationPauses();
+    return { slots, stop, warning, abort: vi.fn() };
+}
+
+test.each(['normal', 'regenerate', 'swipe', 'continue'])('%s 写入正常但组装丢前情，只暂停本次真实请求', async type => {
+    const { slots, stop, warning, abort } = installGuard();
+    await syncDaily(); await start(type);
+    await prepareGeneration(abort, type);
+    expect(abort).not.toHaveBeenCalled();
+    expect(slots.mnemosyne_memory_history.value).toContain('未受影响的历史摘要');
+    const dropped = { prompt: [{ role: 'user', content: '只有用户输入，没有前情' }] };
+    await emit('final-prompt', dropped, true);
+    expect(stop).not.toHaveBeenCalled();
+    await emit('final-prompt', dropped, false); await emit('final-prompt', dropped, false);
+    expect(stop).toHaveBeenCalledOnce(); expect(warning).toHaveBeenCalledOnce();
+    expect(warning.mock.calls[0][0]).toContain('正文生成已暂停');
+    expect(generationPauses.value[0]).toMatchObject({ type, stage: '请求组装后', slot: '仍在', stopped: true,
+        after: { candidates: 1, nodes: 1 } });
+    const log = localStorage.getItem('mnemosyne.generation-pauses.v1')!;
+    expect(log).not.toMatch(/未受影响|用户输入|synthetic|API_KEY|初稿|合成答复/);
+});
+
+test.each(['multimodal', 'string', 'chat', 'stop', 'next', 'end'])('放行完整前情或解除过期监听，不影响其他请求 %s', async mode => {
+    const { slots, stop, warning, abort } = installGuard();
+    await syncDaily(); await start('normal'); await prepareGeneration(abort, 'normal');
+    const text = slots.mnemosyne_memory_history.value;
+    if (mode === 'chat') await emit('CHAT_CHANGED');
+    if (mode === 'stop') await emit('GENERATION_STOPPED');
+    if (mode === 'next') await emit('GENERATION_STARTED', 'quiet');
+    if (mode === 'end') await emit('GENERATION_ENDED');
+    const prompt = mode === 'multimodal' ? [{ role: 'system', content: [{ type: 'text', text }] }] :
+        mode === 'string' ? '合成提示' + text + '合成问题' : [];
+    const reads = vi.spyOn(lib, 'transaction'), stringify = vi.spyOn(JSON, 'stringify');
+    await emit('final-prompt', { prompt }, false);
+    expect(stringify.mock.calls.some(([item]) => item === prompt)).toBe(false);
+    expect(reads).not.toHaveBeenCalled();
+    expect(stop).not.toHaveBeenCalled(); expect(abort).not.toHaveBeenCalled();
+    expect(warning).not.toHaveBeenCalled(); expect(generationPauses.value).toEqual([]);
+});
+
+test('TT 静默拒绝写入时拦截并可脱敏导出，记录数量有限', async () => {
+    const { abort, warning } = installGuard();
+    vi.mocked(ctx.setExtensionPrompt!).mockImplementation(() => {});
+    await syncDaily();
+    for (let i = 0; i < 25; i++) await prepareGeneration(abort, 'normal');
+    expect(abort).toHaveBeenCalledTimes(25); expect(warning).toHaveBeenCalledTimes(25);
+    expect(generationPauses.value).toHaveLength(24);
+    expect(generationPauses.value[0]).toMatchObject({ stage: '前情写入', slot: '写入不一致' });
+    const link = { click: vi.fn(), href: '', download: '' };
+    vi.stubGlobal('document', { createElement: () => link, removeEventListener: vi.fn() });
+    const create = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:synthetic');
+    exportGenerationPauses();
+    const exported = await (create.mock.calls[0][0] as Blob).text();
+    expect(JSON.parse(exported)).toMatchObject({ schema: 1, pauses: generationPauses.value });
+    expect(exported).not.toMatch(/未受影响|合成问题|synthetic/);
+    expect(link.click).toHaveBeenCalledOnce();
+    clearGenerationPauses(); expect(generationPauses.value).toEqual([]);
+});
+
+test('swipe 召回基于只读前缀，不能清理全量向量索引或用旧页正文', async () => {
+    const { abort, slots } = installGuard();
+    const view = await syncDaily();
+    const doc = view.memories.find(m => m.hostId === 'history')!;
+    queryRequest(2);
+    Object.assign(apiSettings.vector.recall, { minAiFloors: 0, bm25Candidates: 20, rerankCandidates: 20,
+        fusionCandidates: 20, rrfCount: 1, bm25Count: 1, fullTextCount: 1, finalRecallCount: 3 });
+    const index = vi.spyOn(indexing, 'ensureRecallIndex');
+    vi.spyOn(vector, 'vecSearch').mockResolvedValue({ results: [] });
+    vi.spyOn(lexical, 'searchBm25').mockImplementation(async request => {
+        expect(request.documents.map(d => d.id)).toEqual([doc.id]);
+        return { persistent: false, hits: [{ id: doc.id, score: 10 }] };
+    });
+    vi.spyOn(embedding, 'rerankDocuments').mockResolvedValue([{ index: 0, score: .99 }]);
+    await start(); await prepareGeneration(abort, 'swipe');
+    expect(recallDebug.status).toBe('召回完成');
+    expect(canonicalLeaves()).toEqual([]); expect(index).not.toHaveBeenCalled();
+    expect(slots.mnemosyne_vector_recall.value).toContain('合成答复');
+    expect(slots.mnemosyne_vector_recall.value).not.toContain('上一版末楼正文');
+    expect(abort).not.toHaveBeenCalled();
+});
+
+test('组装后同长度旧文本不能代替当前前情', async () => {
+    const { slots, stop } = installGuard();
+    await syncDaily(); await prepareGeneration(vi.fn(), 'normal');
+    const old = slots.mnemosyne_memory_history.value.replace('历史摘要', '过期摘要');
+    await emit('final-prompt', { prompt: old }, false);
+    expect(stop).toHaveBeenCalledOnce();
+});
+
+test('召回阶段失败只通知一次，导出记录不含服务端原始错误', async () => {
+    const { warning, abort } = installGuard();
+    const { request } = await queryFailureSetup('normal');
+    request.mockRejectedValueOnce(new Error('API_KEY 合成隐私片段'));
+    await prepareGeneration(abort, 'normal');
+    expect(abort).toHaveBeenCalledExactlyOnceWith(true);
+    expect(warning).toHaveBeenCalledOnce();
+    expect(warning.mock.calls[0][0]).toContain('Query');
+    expect(generationPauses.value[0]).toMatchObject({ stage: '召回', recall: '召回失败', recallReason: 'Query 重写' });
+    expect(JSON.stringify(generationPauses.value)).not.toMatch(/API_KEY|合成隐私|合成角色|合成高层前情/);
+});
+
+test('已核验的前情在召回中失效时不能当成正常无前情', async () => {
+    const { abort } = installGuard();
+    const { request } = await queryFailureSetup('normal');
+    request.mockImplementationOnce(async () => {
+        invalidateDaily('合成撤销权限');
+        return Response.json({ choices: [{ message: { content: 'INTENT: 合成意图\nQ: 合成问题' } }] });
+    });
+    await prepareGeneration(abort, 'normal');
+    expect(abort).toHaveBeenCalledExactlyOnceWith(true);
+    expect(generationPauses.value[0]).toMatchObject({ before: { nodes: 1 }, after: { source: '档案权限失效', nodes: 0 } });
 });

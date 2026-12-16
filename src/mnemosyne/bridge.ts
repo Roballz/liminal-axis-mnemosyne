@@ -100,8 +100,10 @@ const noUnarchived = new Map<number, UnarchivedSummary>();
 export const unarchivedSummaries = computed(() => dailyState.pending ? noUnarchived : injectionCache.value?.unarchived ?? noUnarchived);
 // 只为本次提示提供文字，不把截短的前缀发布为可读写的完整档案。
 type PromptState = Pick<DailyCache, 'eventText' | 'tableText'>;
+type SwipeState = PromptState & { cards: EventView['cards'] };
 let promptHistory: {
-    host: string; allowed: Set<string>; current: (host: string) => boolean; state: () => PromptState | undefined;
+    host: string; allowed: Set<string>; current: (host: string) => boolean; state: () => SwipeState | undefined;
+    view: CapturedView; validity: Map<string, MemoryStatus>;
 } | null = null;
 function checkedPromptHistory() {
     return promptHistory?.current(promptHistory.host) ? promptHistory : null;
@@ -356,9 +358,16 @@ export interface CanonicalLeaf {
 export function dailyInstalled() {
     return installed;
 }
-export function summaryPermission(): (hostId: string) => boolean {
+export interface HistorySource { source: string; excluded?: Set<string> }
+export function summaryPermission(report?: HistorySource): (hostId: string) => boolean {
     if (!installed) return () => true;
-    const allowed = readableProjection()?.allowed ?? checkedPromptHistory()?.allowed ?? new Set<string>();
+    const full = readableProjection(), snapshot = full ?? checkedPromptHistory();
+    if (report) {
+        report.source = full ? '当前档案' : snapshot ? 'swipe 前缀' : '档案权限失效';
+        if (snapshot && snapshot.allowed.size !== snapshot.view.memories.length)
+            report.excluded = new Set(snapshot.view.memories.filter(m => snapshot.validity.get(m.id) === 'excluded').map(m => m.hostId));
+    }
+    const allowed = snapshot?.allowed ?? new Set<string>();
     return (hostId) => allowed.has(hostId);
 }
 /** 同一次状态注入共享一次核验。未创建的 swipe 只使用单独确认过的文字。 */
@@ -369,13 +378,14 @@ export function promptState(): PromptState {
 
 /** 不回放旧事件和旧表格。仅沿用仍有效、且早于被改写楼层的当前版本。 */
 async function swipePromptState(lib: Awaited<ReturnType<typeof activeLibrary>>, prior: DailyCache,
-    view: CapturedView, validity: Map<string, MemoryStatus>): Promise<() => PromptState | undefined> {
+    view: CapturedView, validity: Map<string, MemoryStatus>): Promise<() => SwipeState | undefined> {
     const unchanged = () => prior.activation === libraryActivationGeneration() && prior.changeVersion === lib.changes.version;
     if (!unchanged() || apiSettings.summaryOnlyMode) return () => undefined;
     const valid = (id: string) => validity.get(id) === 'valid';
-    const eventText = renderPersistentEvents(prior.eventProjection.cards.filter(({ meta, members }) =>
+    const cards = prior.eventProjection.cards.filter(({ meta, members }) =>
         meta.cutoff <= view.cutoff && members.every(m => m.cutoff <= view.cutoff && valid(m.memory)) &&
-        meta.refs.every(valid) && (meta.summarized ?? []).every(valid) && (!meta.latestProgress || valid(meta.latestProgress.memory))));
+        meta.refs.every(valid) && (meta.summarized ?? []).every(valid) && (!meta.latestProgress || valid(meta.latestProgress.memory)));
+    const eventText = renderPersistentEvents(cards);
     let tableText = '';
     const head = view.branch.tableHead;
     if (prior.tableText && head && head === prior.view.branch.tableHead && !view.branch.tableHistoryGap &&
@@ -388,45 +398,46 @@ async function swipePromptState(lib: Awaited<ReturnType<typeof activeLibrary>>, 
             console.warn('[柏宝书] swipe 表格版本核对失败，跳过本次表格注入', error);
         }
     }
-    return () => unchanged() ? { eventText, tableText } : undefined;
+    return () => unchanged() ? { eventText, tableText, cards } : undefined;
 }
 
 /** Restore only unaffected, verified history at the uncreated-swipe prompt boundary.
  * The archive remains pending; this path performs no host or database writes. */
-export async function preparePromptHistory(type: string | undefined): Promise<boolean> {
+export async function preparePromptHistory(type: string | undefined, report?: { prefixIssue?: string }): Promise<boolean> {
     if (type !== 'swipe' || !installed || readableProjection()) return false;
+    const skip = (reason: string) => { if (report) report.prefixIssue = reason; return false; };
     return serializeDailyActivation(async () => {
         promptHistory = null;
         const prior = lastCache, chat = getContext()?.chat, host = hostVersion(), epoch = bindingEpoch;
         const policy = summaryPolicyEpoch;
-        if (!prior || !chat || summaryCachePolicy !== policy) return false;
+        if (!prior || !chat || summaryCachePolicy !== policy) return skip('上次归档不可复用');
         const prefix = await replyFinality.assertPromptPrefix(type);
-        if (!prefix) return false;
+        if (!prefix) return skip('正在切换或生成新页');
         // 快速右划时，上一版答复可能还没归档。允许档案恰好止于前一条用户消息，
         // 仍逐楼核对全部前缀和总结，排除旧答复及依赖它的所有压缩节点。
         const baseline = summaryBaselines.get(prior);
         if (!baseline || baseline.scope !== hostScope() || baseline.messages.length !== prior.view.refs.length ||
             (baseline.messages.length !== chat.length &&
                 !(baseline.messages.length === prefix.cutoff && chat[prefix.cutoff - 1]?.is_user)) ||
-            !sameSourceSnapshot(memory.summaries, baseline.summaries)) return false;
+            !sameSourceSnapshot(memory.summaries, baseline.summaries)) return skip('历史长度或总结版本已变');
         for (let i = 0; i < prefix.cutoff; i++) {
-            if (!sameSourceSnapshot(hostMessageVersion(chat[i]), baseline.messages[i])) return false;
+            if (!sameSourceSnapshot(hostMessageVersion(chat[i]), baseline.messages[i])) return skip(`#${i} 来源已变`);
         }
         const library = activeLibrary(), lib = await library;
         const currentHost = (expected = host) => installed && bindingEpoch === epoch && summaryPolicyEpoch === policy &&
             getContext()?.chat === chat && hostVersion() === expected && activeLibrary() === library && lastCache === prior && prefix.current() &&
             (getContext()?.chatMetadata[BINDING_KEY] as { branch?: string; scope?: string } | undefined)?.branch === prior.view.branch.id &&
             (getContext()?.chatMetadata[BINDING_KEY] as { scope?: string } | undefined)?.scope === hostScope();
-        if (!currentHost() || lib.db.name !== prior.library || await archiveWasDeleted(lib, hostScope())) return false;
+        if (!currentHost() || lib.db.name !== prior.library || await archiveWasDeleted(lib, hostScope())) return skip('聊天或档案绑定已变');
         const view = await capture(lib, prior.view.branch.id, prefix.cutoff);
         if (!currentHost() || view.branch.head !== prior.view.branch.head || view.branch.view !== prior.view.branch.view ||
-            view.branch.epoch !== prior.view.branch.epoch) return false;
+            view.branch.epoch !== prior.view.branch.epoch) return skip('档案版本已变');
         const validity = await statuses(lib, view);
-        if (!currentHost()) return false;
+        if (!currentHost()) return skip('核验期间来源已变');
         const state = await swipePromptState(lib, prior, view, validity);
-        if (!await current(lib, view) || !currentHost()) return false;
+        if (!await current(lib, view) || !currentHost()) return skip('核验期间档案已变');
         const allowed = allowedHostIds(view, validity);
-        promptHistory = { host, allowed, current: currentHost, state };
+        promptHistory = { host, allowed, current: currentHost, state, view, validity };
         // 初次检查未生成页会更新回复状态。同一轮的延后渲染通知不代表正文又变了。
         scheduledHost = host;
         return true;
@@ -555,13 +566,20 @@ export function currentEventDirectory(): EventHint[] {
 export function canonicalLeaves(): CanonicalLeaf[] {
     return readableProjection()?.leaves ?? [];
 }
+// Limited to this swipe's read-only recall. Never publish a partial index manifest.
+export function swipeRecallPrefix() {
+    const prefix = checkedPromptHistory();
+    if (!prefix) return;
+    const { view, validity } = prefix;
+    return { view, validity, cards: prefix.state()?.cards, leaves: projectLeaves(view, validity),
+        current: () => checkedPromptHistory() === prefix };
+}
 function allowedHostIds(view: CapturedView, validity: Map<string, MemoryStatus>) {
     return new Set(view.memories.filter(m => validity.get(m.id) === 'valid').map(m => m.hostId));
 }
-function projectView(view: CapturedView, validity: Map<string, MemoryStatus>) {
-    const allowed = allowedHostIds(view, validity);
+function projectLeaves(view: CapturedView, validity: Map<string, MemoryStatus>): CanonicalLeaf[] {
     const sourcePositions = new Map(view.refs.map((r, i) => [r.message, i]));
-    const leaves: CanonicalLeaf[] = view.memories
+    return view.memories
         .filter((m) => m.level === 0 && !m.seed && validity.get(m.id) === 'valid')
         .map((m) => {
             const idx = sourcePositions.get(m.anchor ?? '') ?? -1;
@@ -578,6 +596,9 @@ function projectView(view: CapturedView, validity: Map<string, MemoryStatus>) {
                 msgIndex: idx,
             };
         });
+}
+function projectView(view: CapturedView, validity: Map<string, MemoryStatus>) {
+    const allowed = allowedHostIds(view, validity), leaves = projectLeaves(view, validity);
     const unarchivedHigher = unarchivedHigherSummaryRows(view, memory.summaries);
     return {
         allowed,
@@ -1225,14 +1246,16 @@ export function bindDaily() {
     // TT can save an ordinary edit from the keyboard. Remember a trusted input in
     // its real editor, then match the saved reply and swipe on MESSAGE_EDITED.
     let typed: { editor: HTMLTextAreaElement; edit: NativeBodyEdit; message: STMessage } | undefined;
+    let clicked: { editor: HTMLTextAreaElement; value: string; message: STMessage; before: string } | undefined;
     const editorInput = (event: Event) => {
         const target = (event.composedPath?.()[0] ?? event.target) as HTMLTextAreaElement | null;
-        if (!event.isTrusted || !target?.matches?.('.edit_textarea') || typed?.editor === target) return;
+        if (!event.isTrusted || !target?.matches?.('.edit_textarea')) return;
+        if (typed?.editor === target) { typed.edit.after = target.value; return; }
         const id = target.closest('.mes')?.getAttribute('mesid');
         const chat = getContext()?.chat, floor = Number(id), message = chat?.[floor];
         if (!id || !/^\d+$/.test(id) || !chat || !message) return;
         typed = { editor: target, message, edit: { chat, floor, scope: hostScope(), swipe: message.swipe_id ?? 0,
-            before: new Set([message.mes]), after: '' } };
+            before: new Set([message.mes]), after: target.value } };
     };
     const rendered = chatRenderBatch(scheduleDaily);
     const handlers: { event: string; callback: (...args: any[]) => void }[] = [];
@@ -1282,7 +1305,7 @@ export function bindDaily() {
         ctx.eventSource.on(event, callback);
         handlers.push({ event, callback });
     };
-    const cancelBody = () => { typed = undefined; bodyEdit = undefined; replyFinality.cancelEdit(); cancelBodyEdit(); };
+    const cancelBody = () => { clicked = typed = undefined; bodyEdit = undefined; replyFinality.cancelEdit(); cancelBodyEdit(); };
     for (const key of ['MESSAGE_DELETED', 'MESSAGE_SWIPED', 'MESSAGE_SENT']) on(key, (floor) => {
         if (typeof floor === 'number' && ctx.chat[floor]) nativeBodyEdits.delete(ctx.chat[floor]);
         cancelBody();
@@ -1298,14 +1321,26 @@ export function bindDaily() {
     on('GENERATION_STOPPED', () => replyFinality.stop());
     on('GENERATION_ENDED', () => replyFinality.end());
     on('MESSAGE_EDITED', (floor) => {
-        if (replyFinality.editStarted(floor) === false) return;
         const chat = getContext()?.chat, message = typeof floor === 'number' ? chat?.[floor] : undefined;
-        if (typed && message === typed.message && typed.edit.chat === chat && typed.edit.floor === floor &&
+        const input = typed && message === typed.message && typed.edit.chat === chat && typed.edit.floor === floor &&
             typed.edit.scope === hostScope() && typed.edit.swipe === (message.swipe_id ?? 0) &&
-            typed.editor.value.trim() === message.mes.trim() && !nativeBodyEdits.has(message)) {
-            nativeBodyEdits.set(message, { ...typed.edit, after: message.mes });
+            typed.editor.value === typed.edit.after ? typed : undefined;
+        // TT runs edit regexes, trimming and macros before EDITED, then removes
+        // the editor before UPDATED. Bind any transformation to that exact editor.
+        const done = clicked && clicked.message === message && clicked.editor.value === clicked.value &&
+            clicked.editor.isConnected && clicked.editor.closest('.mes')?.getAttribute('mesid') === String(floor) ? clicked : undefined;
+        const keyboard = !clicked && input && input.edit.after.trim() === message!.mes.trim();
+        const priorText = input?.edit.before.values().next().value ?? done?.before;
+        if (replyFinality.editStarted(floor, (done || keyboard) && priorText !== undefined
+            ? { before: priorText, keyboard: !!keyboard } : undefined) === false) return;
+        if (message && (keyboard || done)) {
+            const proof = nativeBodyEdits.get(message);
+            if (done && proof) {
+                proof.after = message.mes;
+                if (input) proof.before.add(priorText!);
+            } else if (input) nativeBodyEdits.set(message, { ...input.edit, after: message.mes });
         }
-        typed = undefined;
+        clicked = typed = undefined;
         const proof = message && nativeBodyEdits.get(message);
         if (proof && proof.chat === chat && proof.floor === floor && proof.scope === hostScope() &&
             proof.swipe === (message!.swipe_id ?? 0) &&
@@ -1336,7 +1371,7 @@ export function bindDaily() {
         const target = (event.composedPath?.()[0] ?? event.target) as Element | null;
         const button = target?.closest?.('.mes_edit_done');
         if (!button) {
-            if (target?.closest?.('.mes_edit_cancel, .mes_edit')) replyFinality.cancelEdit();
+            if (target?.closest?.('.mes_edit_cancel, .mes_edit')) { clicked = typed = undefined; replyFinality.cancelEdit(); }
             else replyFinality.cancelUnmatchedClick();
             return;
         }
@@ -1346,6 +1381,7 @@ export function bindDaily() {
             const ctx = getContext();
             const text = ctx?.powerUserSettings?.trim_spaces ? editor.value.trim() : editor.value;
             const floor = Number(id), chat = ctx?.chat, message = chat?.[floor];
+            clicked = message && editor.id === 'curEditTextarea' ? { editor, value: editor.value, message, before: message.mes } : undefined;
             if (chat && message && text !== message.mes) {
                 const prior = nativeBodyEdits.get(message), scope = hostScope(), swipe = message.swipe_id ?? 0;
                 const before = prior?.chat === chat && prior.scope === scope && prior.floor === floor &&

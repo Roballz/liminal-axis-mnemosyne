@@ -6,6 +6,7 @@ import { bindDailyJobs } from '@/mnemosyne/jobs';
 import { hydrateSettings } from '@/api/settings';
 import { bindEngine } from '@/memory/engine';
 import { prepareGeneration } from '@/memory/generation';
+import { bindPromptCheck } from '@/memory/generation-diagnostics';
 import { refreshInjection } from '@/memory/inject';
 import { syncTimeTagRegex } from '@/memory/timeTag';
 import { bindChatLifecycle } from '@/memory/store';
@@ -132,6 +133,7 @@ function bindMemoryWhenReady(attempt = 0) {
       void registerPublicInterface();
       bindEngine();
       bindDaily();
+      bindPromptCheck(window.SillyTavern.getContext());
       bindCoreBackups(
         () => !!dailyState.branch && !dailyState.pending && !dailyState.error && !dailyState.conflict && !dailyState.tableError,
         () => `${dailyState.generation}:${dailyState.revision}:${dailyState.tableRevision}`,

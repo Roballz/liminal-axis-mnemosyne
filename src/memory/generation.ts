@@ -1,50 +1,97 @@
 import { engineActiveHere } from '@/api/settings';
 import { dailyInstalled, hostScope, syncDaily, preparePromptHistory } from '@/mnemosyne/bridge';
+import { ReplyFinalityError, replyBlockerText } from '@/mnemosyne/reply-finality';
 import { getContext } from '@/st/context';
 import { handleGenerationIntercept } from './engine';
 import { refreshInjection, type SceneInjectionMemo } from './inject';
-import { runVectorRecall, shouldRecallForType, type RecallArchive } from './vector/recall';
+import { runVectorRecall, shouldRecallForType, type RecallArchive, type RecallResult } from './vector/recall';
+import { armPromptCheck, recordPause, type GenerationTrace } from './generation-diagnostics';
 
-/** 宿主在组装提示词前 await；基础记忆同步不能依赖可选的向量召回。 */
+function archiveProblem(error: unknown) {
+  if (error instanceof ReplyFinalityError && error.blocker) {
+    const { floor, swipe, reason } = error.blocker;
+    return `#${floor}（swipe ${swipe + 1}）${replyBlockerText[reason]}`;
+  }
+  if (error instanceof Error && /聊天已改变|归档通知已取消/.test(error.message)) return '同步期间聊天已变化';
+  if (error instanceof Error && /绑定|手动删除|分支/.test(error.message)) return '档案绑定异常';
+  return '档案同步失败';
+}
+
+/** The host awaits this interceptor before assembling the main prompt. */
 export async function prepareGeneration(abort: (immediately: boolean) => void, type: string | undefined): Promise<void> {
   const scope = hostScope(), chat = getContext()?.chat;
   const sameChat = () => {
     if (hostScope() === scope && getContext()?.chat === chat) return true;
-    // 只中止旧生成；全局注入槽可能已经属于新聊天，不能由旧任务清除。
     abort(true);
     return false;
+  };
+  const trace: GenerationTrace = {
+    type: ['swipe', 'regenerate', 'continue'].includes(type ?? '') ? type! : 'normal',
+    floors: chat?.length ?? 0, archive: '未同步', recall: '跳过', stage: '生成准备',
+  };
+  const pause = (reason: string) => {
+    abort(true);
+    recordPause(trace, reason);
   };
   const memo: SceneInjectionMemo = {};
   let archive: RecallArchive | undefined;
   try {
     if (await handleGenerationIntercept(type, abort) || !sameChat()) return;
-    if (!shouldRecallForType(type)) return;
-    if (engineActiveHere() && dailyInstalled()) {
+    const recall = shouldRecallForType(type);
+    if (!recall && type !== 'continue') return;
+    if (engineActiveHere() && dailyInstalled() && scope) {
+      trace.stage = '归档';
       try {
-        // swipe/重新生成会立即撤销摘要权限；不要抢在防抖归档完成前读取空槽。
         archive = { view: await syncDaily(memo) };
+        trace.archive = '已同步';
       } catch (error) {
         archive = { error };
-        // 保持既有归档失败降级：不重用失效摘要，不把可选记忆故障变成生成硬阻塞。
-        console.warn('[柏宝书] 生成前记忆同步失败(仅使用仍有效的注入)', error);
+        trace.archive = archiveProblem(error);
+        console.warn('[Mnemosyne] 生成前完整归档暂不可用', error);
       }
       if (!sameChat()) return;
-      // Query 自行读取历史。新 swipe 只能取得当前轮已核验的历史前缀。
-      try { await preparePromptHistory(type); }
-      catch (error) { console.warn('[柏宝书] 生成前历史核对失败(不使用未核实摘要)', error); }
+      trace.stage = '前情核验';
+      if (await preparePromptHistory(type, trace) && 'error' in archive) {
+        archive.prefix = true;
+        trace.archive = '已核验 swipe 前缀';
+      }
       if (!sameChat()) return;
     }
-    try {
-      await runVectorRecall(undefined, archive);
-    } catch (error) {
-      console.warn('[柏宝书] 召回异常，继续使用基础记忆', error);
+    trace.before = memo.history;
+    trace.stage = '召回';
+    let result: RecallResult = { status: '跳过' };
+    if (recall) {
+      try { result = await runVectorRecall(undefined, archive); }
+      catch { result = { status: '召回失败', reason: '执行异常' }; }
+      if (!sameChat()) return;
     }
-    if (!sameChat()) return;
-    // 同步成功时已经注入过。把原本紧随同步的重复刷新移到放行前，
-    // 只按当前权限重建基础槽，绝不回填旧文本或重新授予 swipe 权限。
-    if (archive && engineActiveHere() && dailyInstalled()) refreshInjection(memo);
-  } catch (error) {
-    if (!sameChat()) return;
-    console.error('[柏宝书] 生成拦截器异常(放行本次生成)', error);
+    if (!engineActiveHere()) return;
+    trace.recall = result.status;
+    if (result.reason) trace.recallReason = result.reason;
+    const reasons: string[] = [];
+    if (result.status === '召回失败' || result.status === '已取消')
+      reasons.push(result.status === '已取消' ? result.reason || '召回已取消' : `召回失败（${result.reason ?? '未知阶段'}）`);
+    const ctx = getContext(), slots = ctx?.extensionPrompts;
+    if (result.text && slots && slots.mnemosyne_vector_recall?.value !== result.text) reasons.push('召回结果未写入');
+    if (archive && dailyInstalled() && ctx) {
+      trace.stage = '前情写入';
+      // 同步后只在放行前重新核验一次，不回填已失效的旧文本。
+      const final = refreshInjection(memo);
+      trace.after = memo.history;
+      trace.slot = !slots ? '不可读' : final?.written ? '写入一致' : '写入不一致';
+      if (!final) reasons.push('前情注入接口不可用');
+      else if ('error' in archive && !archive.prefix) reasons.push(`前情无法核验（${trace.prefixIssue || trace.archive}）`);
+      else if (!final.history && (final.stats.candidates || final.stats.missing || trace.before?.chars))
+        reasons.push(final.stats.source === '档案权限失效' ? '前情核验已失效' :
+          final.stats.missing ? '隐藏楼层缺少有效摘要' : '前情未注入，检查待审核摘要');
+      else if (!final.written) reasons.push('前情写入后与 TT 提示槽不一致');
+      if (!reasons.length && final?.history) armPromptCheck(ctx, trace, final.history);
+    }
+    if (reasons.length) {
+      if (reasons.length === 1 && reasons[0].startsWith('召回')) trace.stage = '召回';
+      pause(reasons.join('，'));
+    }
+  } catch {
+    if (sameChat() && engineActiveHere()) pause(`${trace.stage}异常`);
   }
 }

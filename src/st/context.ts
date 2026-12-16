@@ -24,6 +24,7 @@ export interface STMessage {
 }
 
 export interface STEventSource {
+  makeLast?(event: string, handler: (...args: any[]) => void): void;
   on(event: string, handler: (...args: any[]) => void): void;
   off?(event: string, handler: (...args: any[]) => void): void;
   emit?(event: string, ...args: any[]): Promise<void> | void;
@@ -70,6 +71,8 @@ export interface STContext {
   reloadCurrentChat: () => Promise<void>;
   eventSource: STEventSource;
   eventTypes: STEventTypes;
+  extensionPrompts?: Record<string, { value: string; depth: number; position?: number }>;
+  stopGeneration?: () => boolean;
   /** 注入扩展提示(key, value, position, depth, scan, role, filter)。ST 稳定 API。 */
   setExtensionPrompt?: (
     key: string,

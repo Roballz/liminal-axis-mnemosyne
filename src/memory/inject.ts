@@ -1,7 +1,7 @@
 import { toRaw } from 'vue';
 import { mapLocation } from './mapLocation';
 import { sceneContext } from './sceneContext';
-import { summaryPermission, promptState } from '@/mnemosyne/bridge';
+import { summaryPermission, promptState, type HistorySource } from '@/mnemosyne/bridge';
 /**
  * 把记忆注入回主对话上下文。
  *
@@ -103,15 +103,22 @@ function resolveStateInjectionDepth(chat: STMessage[] | null): number {
 function buildView(
   summaries: MemSummary[],
   chat: STMessage[] | null,
+  report?: HistoryStats,
 ): { byId: Map<string, ViewNode>; roots: ViewNode[] } {
   const byId = new Map<string, ViewNode>();
-  const summaryAllowed = summaryPermission();
+  const source: HistorySource = { source: '本地' };
+  const summaryAllowed = summaryPermission(report && source);
+  if (report) report.source = source.source;
 
   if (chat) {
     for (let i = 0; i < chat.length; i++) {
       if (chat[i]?.extra?.bbs_omit) continue; // 番外楼:不进注入视图
-      if (!leafValid(chat[i])) continue; // 陈旧叶子不进视图 → 不注入
+      if (!leafValid(chat[i])) {
+        if (report && !chat[i]?.is_user && chat[i]?.extra?.bbs_hidden && leafActiveAt(chat, i)) report.missing++;
+        continue;
+      }
       const leaf = getLeaf(chat[i]) as LeafExtra;
+      if (report && leafActiveAt(chat, i) && !source.excluded?.has(leaf.id)) report.candidates++;
       if (!summaryAllowed(leaf.id)) continue;
       byId.set(leaf.id, {
         id: leaf.id,
@@ -129,6 +136,7 @@ function buildView(
     }
   }
   for (const s of summaries) {
+    if (report && s.imported && !source.excluded?.has(s.id)) report.candidates++;
     if (!summaryAllowed(s.id)) continue;
     byId.set(s.id, {
       id: s.id,
@@ -280,11 +288,13 @@ export function renderHistoryNodesWithRelative(nodes: ViewNode[], now: string): 
 }
 
 /** 组合历史摘要注入文本;无启用摘要时返回空串(注入空串等于清除)。 */
-export function buildHistoryInjectionText(): string {
+export type HistoryStats = { source: string; candidates: number; missing: number; nodes: number; chars: number };
+export function buildHistoryInjectionText(report?: HistoryStats): string {
   const chat = getContext()?.chat ?? null;
 
   // 从森林选「最高存活压缩层」节点(被收纳的不重复、窗口内全文叶子不注入)
-  const sums = selectInjectionNodes(memory.summaries, chat);
+  const sums = selectViewNodes(buildView(memory.summaries, chat, report), n => n.active);
+  if (report) report.nodes = sums.length;
   if (!sums.length) return '';
   // 注入路径带相对时间前缀;参照点 = 故事内最新时间(读正文标签,不受是否已摘影响)
   // 首尾私密简报框定,避免主模型把摘要当成要复述/输出的模板
@@ -516,6 +526,7 @@ export function buildTravelDraft(target: MemScene): string {
 
 /** Owned by one prepareGeneration call. No history, item visibility or permission is cached. */
 export type SceneInjectionMemo = {
+  history?: HistoryStats;
   last?: { inputs: unknown[]; view: ReturnType<typeof sceneView>; npcBlock: string };
 };
 
@@ -664,7 +675,7 @@ export function estimateInjectionTokenBreakdown(): { summary: number; other: num
 }
 
 /** 把当前记忆刷新到 ST 的扩展提示槽。ST 未就绪/旧版无此 API 时静默跳过。 */
-export function refreshInjection(memo?: SceneInjectionMemo): void {
+export function refreshInjection(memo?: SceneInjectionMemo): void | { stats: HistoryStats; history: string; written: boolean } {
   // 引擎在此聊天不生效(总开关关 / 当前角色被排除):清掉已注入的槽。
   // 用 clearInjection 而非直接 return —— 切到被排除角色时必须抹掉上个聊天残留的注入。
   if (!engineActiveHere()) {
@@ -676,10 +687,18 @@ export function refreshInjection(memo?: SceneInjectionMemo): void {
   if (typeof fn !== 'function') return;
   const stateDepth = resolveStateInjectionDepth(ctx?.chat ?? null);
   fn(LEGACY_INJECT_KEY, '', IN_CHAT, STATE_INJECT_DEPTH_BEFORE_LATEST_AI, false, ROLE_SYSTEM, null);
-  fn(HISTORY_INJECT_KEY, buildHistoryInjectionText(), IN_CHAT, HISTORY_INJECT_DEPTH, false, ROLE_SYSTEM, null);
+  const stats = memo && { source: '', candidates: 0, missing: 0, nodes: 0, chars: 0 };
+  const history = buildHistoryInjectionText(stats);
+  if (stats && memo) { stats.chars = history.length; memo.history = stats; }
+  fn(HISTORY_INJECT_KEY, history, IN_CHAT, HISTORY_INJECT_DEPTH, false, ROLE_SYSTEM, null);
   fn(STATE_INJECT_KEY, buildStateInjectionText(memo), IN_CHAT, stateDepth, false, ROLE_SYSTEM, null);
   // 时间标签固定提示词:跟随自动摘要开关注入主对话,关闭时注入空串(等于清除)
   fn(TIMETAG_INJECT_KEY, apiSettings.autoSummaryEnabled ? timeTagPrompt() : '', IN_CHAT, TIMETAG_INJECT_DEPTH, false, ROLE_SYSTEM, null);
+  if (!stats) return;
+  const slots = ctx?.extensionPrompts, slot = slots?.[HISTORY_INJECT_KEY];
+  const written = !slots || (!history && !slot?.value) || (slot?.value === history && slot.depth === HISTORY_INJECT_DEPTH &&
+    (slot.position === undefined || slot.position === IN_CHAT));
+  return { stats, history, written };
 }
 
 /** Manual map edits affect only the state slot. Keep the history permission check

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import UnarchivedSummaryAction from '@/components/UnarchivedSummaryAction.vue';
 import ReplyBlockerPanel from "@/components/ReplyBlockerPanel.vue";
+import { generationPauses, clearGenerationPauses, exportGenerationPauses } from '@/memory/generation-diagnostics';
 import SummaryReviewPanel from "@/components/SummaryReviewPanel.vue";
 import CoreBackupPanel from '@/components/CoreBackupPanel.vue';
 import CoreLibraryPanel from '@/components/CoreLibraryPanel.vue';
@@ -387,6 +388,21 @@ async function copyKnowledge() {
     <p class="mn-muted">
       刷新 / 重试归档：检查当前聊天变化，补交失败的归档；不调用模型。平时显示“已归档”即可，无需反复点击。
     </p>
+    <details class="mn-card">
+      <summary>生成诊断（{{ generationPauses.length }}）</summary>
+      <p class="mn-muted">本机保留最近 24 次正文暂停记录，跨聊天汇总。只记时间、阶段、楼层数量和检查结果，不含聊天名、正文、提示词或密钥。</p>
+      <div v-if="generationPauses.length" class="mn-actions">
+        <button @click="exportGenerationPauses">导出诊断日志</button>
+        <button @click="clearGenerationPauses">清空记录</button>
+      </div>
+      <p v-else>暂无暂停记录。</p>
+      <details v-for="(entry, index) in generationPauses" :key="entry.time + '-' + index">
+        <summary>{{ new Date(entry.time).toLocaleString() }} · {{ entry.reason }}</summary>
+        <p>v{{ entry.version }} · {{ entry.type }} · {{ entry.floors }} 楼 · {{ entry.stage }}</p>
+        <p>{{ entry.archive }} · 召回{{ entry.recall }} · 提示槽{{ entry.slot || '未检查' }}</p>
+        <p v-if="entry.after">前情来源为{{ entry.after.source }}，候选 {{ entry.after.candidates }} 条，隐藏但无有效摘要 {{ entry.after.missing }} 楼。选入 {{ entry.after.nodes }} 条，写入 {{ entry.after.chars }} 字符。</p>
+      </details>
+    </details>
     <details class="mn-card">
       <summary>第一次使用：需要迁移什么？</summary>
       <ol>

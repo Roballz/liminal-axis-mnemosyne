@@ -17,7 +17,8 @@ beforeEach(() => {
   vi.resetAllMocks(); mocks.scope = 'chat-a'; mocks.chat = []; mocks.active = mocks.installed = true;
   mocks.backlog.mockResolvedValue(false); mocks.sync.mockResolvedValue(undefined);
   mocks.history.mockResolvedValue(false);
-  mocks.recall.mockResolvedValue(undefined);
+  mocks.recall.mockResolvedValue({ status: '无需召回' });
+  mocks.refresh.mockReturnValue({ stats: { nodes: 0, candidates: 0, missing: 0, chars: 0 }, history: '', written: true });
 });
 function deferred() {
   let resolve!: () => void;
@@ -36,7 +37,7 @@ test('先完成基础归档再召回，放行前按当前权限刷新一次', as
   expect(abort).not.toHaveBeenCalled();
 });
 
-test('地图计算仅在单轮同步和最后的权限刷新之间共享，续写沿用当前槽', async () => {
+test('地图计算仅在单轮同步和最后的权限刷新之间共享，续写核验前情但不重跑召回', async () => {
   const abort = vi.fn();
   for (const kind of ['normal', 'regenerate', 'swipe']) {
     await prepareGeneration(abort, kind);
@@ -44,7 +45,7 @@ test('地图计算仅在单轮同步和最后的权限刷新之间共享，续�
   }
   expect(new Set(mocks.sync.mock.calls.map(call => call[0])).size).toBe(3);
   await prepareGeneration(abort, 'continue');
-  expect(mocks.refresh).toHaveBeenCalledTimes(3);
+  expect(mocks.refresh).toHaveBeenCalledTimes(4); expect(mocks.recall).toHaveBeenCalledTimes(3);
   expect(abort).not.toHaveBeenCalled();
 });
 
@@ -66,7 +67,7 @@ test('相同聊天名重新加载了 chat 数组也中止旧生成', async () =>
   expect(abort).toHaveBeenCalledWith(true); expect(mocks.refresh).not.toHaveBeenCalled();
 });
 
-test.each(['quiet', 'continue', 'impersonate'])('%s 保持原有不准备基础注入/召回的范围', async type => {
+test.each(['quiet', 'impersonate'])('%s 保持原有不准备基础注入/召回的范围', async type => {
   await prepareGeneration(vi.fn(), type);
   expect(mocks.sync).not.toHaveBeenCalled(); expect(mocks.recall).not.toHaveBeenCalled();
 });
@@ -81,13 +82,46 @@ test.each(['active', 'installed'] as const)('%s 关闭时不启动新增归档',
   expect(mocks.sync).not.toHaveBeenCalled(); expect(mocks.refresh).not.toHaveBeenCalled();
 });
 
-test('可选召回意外抛错也执行最后一次基础注入', async () => {
+test('召回意外抛错也执行最后一次基础注入并暂停正文', async () => {
   const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
   try {
     mocks.recall.mockRejectedValueOnce(new Error('合成故障'));
     const abort = vi.fn();
     await prepareGeneration(abort, 'normal');
     expect(mocks.refresh).toHaveBeenCalledOnce();
-    expect(abort).not.toHaveBeenCalled();
+    expect(abort).toHaveBeenCalledWith(true);
   } finally { warning.mockRestore(); }
+});
+
+test.each(['召回失败', '已取消'])('%s 使用当次回执中止，不受上一次成功影响', async status => {
+  const abort = vi.fn();
+  mocks.recall.mockResolvedValueOnce({ status: '召回完成', text: '有效召回' })
+    .mockResolvedValueOnce({ status, reason: 'Query 重写' });
+  await prepareGeneration(abort, 'normal');
+  expect(abort).not.toHaveBeenCalled();
+  await prepareGeneration(abort, 'regenerate');
+  expect(abort).toHaveBeenCalledExactlyOnceWith(true);
+});
+
+test.each(['跳过', '未命中', '复用缓存', '无需召回'])('正常%s、首次聊天无前情不拦截', async status => {
+  const abort = vi.fn();
+  mocks.recall.mockResolvedValueOnce({ status });
+  await prepareGeneration(abort, 'normal');
+  expect(abort).not.toHaveBeenCalled();
+});
+
+test.each(['history', 'refresh'])('%s 意外抛错不能放行', async step => {
+  const abort = vi.fn();
+  mocks[step as 'history' | 'refresh'].mockImplementationOnce(() => { throw new Error('模拟异常'); });
+  await prepareGeneration(abort, 'normal');
+  expect(abort).toHaveBeenCalledExactlyOnceWith(true);
+});
+
+test('召回间候选消失不当作新聊天，不能回填原文', async () => {
+  mocks.sync.mockImplementationOnce(memo => { memo.history = { chars: 500 }; });
+  const abort = vi.fn();
+  await prepareGeneration(abort, 'regenerate');
+  expect(abort).toHaveBeenCalledExactlyOnceWith(true);
+  expect(mocks.sync).toHaveBeenCalledOnce();
+  expect(mocks.refresh).toHaveBeenCalledOnce();
 });
