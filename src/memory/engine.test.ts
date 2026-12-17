@@ -9,7 +9,7 @@ import type { STContext, STMessage } from '@/st/context';
 import * as notices from '@/st/toast';
 import { recoverSummaryResponse, regenerateFloor, batchBackfill, batchState, cancelBatchBackfill, checkResummary, currentAutoSummaryPromise, currentSummaryPromise, engineState, handleGenerationIntercept, maybeSummarizePrevAi, syncHiddenNow, openingPendingFloor, planBatches, summarizeFloor as prepareSummaryFloor, summarizeSelected as prepareSelected, resummarizeNow, draftFloorCorrection, draftHigherCorrection } from './engine';
 import { selectInjectionNodes } from './inject';
-import { buildBatchThinking, buildResummaryPrompt, buildSummaryThinking, JAILBREAK_PROMPT, RESUMMARY_THINKING_CHECKLIST, RESUMMARY_THINKING_PREFILL, RULE_SUMMARY_COMPOSITION, SUMMARY_OUTPUT_PROTOCOL } from './prompts';
+import { buildBatchThinking, buildResummaryPrompt, buildSummaryThinking, JAILBREAK_PROMPT, RESUMMARY_CHECKLIST, RULE_SUMMARY_COMPOSITION, SUMMARY_OUTPUT_PROTOCOL } from './prompts';
 import { renderSourceHints, SOURCE_HINTS_HEADER } from './sourceHints';
 import { flushLeavesNow, loadMemory, memory } from './store';
 import { createEmptyMemory, type LeafExtra, type SummaryDelta } from './types';
@@ -178,6 +178,10 @@ describe('摘要与总结的指定错误自动切换', () => {
 
     expect(send.mock.calls.map(([channel]) => channel.id)).toEqual(['resummary-primary', 'resummary-backup']);
     expect(send.mock.calls[1][1]).toBe(send.mock.calls[0][1]);
+    const sent = send.mock.calls[0][1];
+    expect(sent.at(-1)?.role).toBe('user');
+    expect(sent.some(m => m.role === 'assistant')).toBe(false);
+    expect(sent.map(m => m.content).join('\n')).not.toMatch(/thinking|预填充|prefill|检查记录/i);
     expect(memory.summaries).toHaveLength(3);
     expect(memory.summaries.at(-1)).toMatchObject({ level: 2, text: 'Merged established facts.', childIds: ['left-L1', 'right-L1'] });
     expect(client.requestViaMainApi).not.toHaveBeenCalled();
@@ -723,7 +727,7 @@ describe('summary request roles', () => {
   });
 });
 
-describe.each(['automatic', 'manual'] as const)('compression audit output (%s)', mode => {
+describe.each(['automatic', 'manual'] as const)('compression JSON output (%s)', mode => {
   const originalPrompts = { ...settings.apiSettings.prompts };
   const original = {
     resummaryJailbreak: settings.apiSettings.resummaryJailbreak,
@@ -781,15 +785,15 @@ describe.each(['automatic', 'manual'] as const)('compression audit output (%s)',
     settings.apiSettings.prompts.jailbreak = custom;
     expect(await compress(seedInputs(level))).toBe(1);
     const messages = vi.mocked(client.requestViaMainApi).mock.calls[0][0];
-    expect(messages.slice(0, -4)).toEqual(enabled ? [{ role: 'system', content: custom }] : []);
-    const contents = messages.slice(-4).map(m => m.content).join('\n');
+    expect(messages.slice(0, -3)).toEqual(enabled ? [{ role: 'system', content: custom }] : []);
+    const contents = messages.slice(-3).map(m => m.content).join('\n');
     expect(contents).not.toContain(custom || JAILBREAK_PROMPT);
   });
 
-  it.each([0, 1, 2])('sends a checklist and prefill, storing only final data (input level=%s)', async level => {
+  it.each([0, 1, 2])('ends with user material and accepts legacy replies, storing only final data (input level=%s)', async level => {
     const ids = seedInputs(level);
     const finalSummary = 'The confirmed merged facts.';
-    // A prefilled completion may omit the opening tag from the returned text.
+    // Keep compatibility with legacy replies that only include a closing tag.
     vi.mocked(client.requestViaMainApi).mockResolvedValue(
       `F1 | source 1 | confirmed fact\nCoverage: F1 | confirmed merged facts\n</thinking>\n{"summary":"初稿"}\n好像超字数了。\n${JSON.stringify({ summary: finalSummary })}`,
     );
@@ -798,33 +802,32 @@ describe.each(['automatic', 'manual'] as const)('compression audit output (%s)',
     expect(client.requestViaMainApi).toHaveBeenCalledOnce();
     const messages = vi.mocked(client.requestViaMainApi).mock.calls[0][0];
     expect(messages[0]).toEqual({ role: 'system', content: JAILBREAK_PROMPT });
-    expect(messages.slice(-4)).toEqual([
+    expect(messages.slice(-3)).toEqual([
       { role: 'system', content: expect.stringContaining('{ "summary":') },
+      { role: 'system', content: level === 0 ? RESUMMARY_CHECKLIST : expect.stringContaining('【高层总结完成前核查】') },
       expect.objectContaining({ role: 'user' }),
-      { role: 'system', content: level === 0 ? RESUMMARY_THINKING_CHECKLIST : expect.stringContaining('【高层总结完成前核查】') },
-      { role: 'assistant', content: RESUMMARY_THINKING_PREFILL },
     ]);
     const sourceText = level === 0 ? 'An existing summary.' : 'Earlier summary 0.';
-    expect(messages.at(-3)?.content).toContain(sourceText);
-    expect(messages.at(-3)?.content).toContain(`[1] ${sourceText}`);
-    expect(messages.at(-3)?.content).toContain('[2] ');
-    expect(messages.at(-3)?.content).not.toMatch(/\[M\d+-P\d+\]/);
-    expect(messages.at(-4)?.content).not.toContain(sourceText);
-    expect(messages.at(-4)?.content).toContain(level === 0 ? RULE_SUMMARY_COMPOSITION : '允许整件、整段舍弃');
-    expect(messages.at(-3)?.content).not.toContain('【输出要求】');
-    expect(messages.at(-3)?.content).not.toContain(SOURCE_HINTS_HEADER);
-    expect(messages.map(m => m.content).join('\n').split(SUMMARY_OUTPUT_PROTOCOL)).toHaveLength(2);
+    expect(messages.at(-1)?.content).toContain(sourceText);
+    expect(messages.at(-1)?.content).toContain(`[1] ${sourceText}`);
+    expect(messages.at(-1)?.content).toContain('[2] ');
+    expect(messages.at(-1)?.content).not.toMatch(/\[M\d+-P\d+\]/);
+    expect(messages.at(-3)?.content).not.toContain(sourceText);
+    expect(messages.at(-3)?.content).toContain(level === 0 ? RULE_SUMMARY_COMPOSITION : '允许整件、整段舍弃');
+    expect(messages.at(-1)?.content).not.toContain('【输出要求】');
+    expect(messages.at(-1)?.content).not.toContain(SOURCE_HINTS_HEADER);
+    expect(messages.map(m => m.content).join('\n')).not.toMatch(/thinking|预填充|prefill|检查记录|简记核查/i);
     const saved = memory.summaries.at(-1);
     expect(saved).toMatchObject({ text: finalSummary, level: level + 1, childIds: ids });
     expect(JSON.stringify(saved)).not.toContain('Coverage:');
   });
 
   it.each([
-    [0, false], [1, false], [2, false], [1, true],
+    [0, false], [1, false], [2, false], [0, true], [1, true],
   ] as const)('copies numbered sources with time ranges without inflating budgets (input level=%s, custom=%s)', async (level, custom) => {
-    if (custom) {
-      settings.apiSettings.prompts.resummary2 = 'CUSTOM {{content}}\nBUDGET {{target_min}}-{{target_max}}';
-    }
+    const key = level === 0 ? 'resummary' : 'resummary2';
+    const template = 'CUSTOM {{content}}\nBUDGET ' + (level ? '{{target_min}}-{{target_max}}' : '{{resummary_words}}');
+    if (custom) settings.apiSettings.prompts[key] = template;
     const texts = [
       '本段能见度不足三十米，红外探测距离受限。',
       '她已经搬出旧居，生活条件改善了。',
@@ -847,16 +850,19 @@ describe.each(['automatic', 'manual'] as const)('compression audit output (%s)',
     expect(await compress(ids)).toBe(1);
 
     const messages = vi.mocked(client.requestViaMainApi).mock.calls[0][0];
-    expect(messages.at(-4)?.content).toBe(expected.system);
-    expect(messages.at(-3)?.content).toBe(expected.user + renderSourceHints(sources));
-    expect(messages.at(-3)?.content.split(SOURCE_HINTS_HEADER)).toHaveLength(2);
-    expect(messages.at(-3)?.content).not.toMatch(/\[M\d+-P\d+\]/);
+    expect(messages.at(-1)?.role).toBe('user');
+    expect(messages.some(m => m.role === 'assistant')).toBe(false);
+    expect(messages.map(m => m.content).join('\n')).not.toMatch(/thinking|预填充|prefill|检查记录|简记核查/i);
+    expect(messages.at(-3)?.content).toBe(expected.system);
+    expect(messages.at(-1)?.content).toBe(expected.user + renderSourceHints(sources));
+    expect(messages.at(-1)?.content.split(SOURCE_HINTS_HEADER)).toHaveLength(2);
+    expect(messages.at(-1)?.content).not.toMatch(/\[M\d+-P\d+\]/);
     expect(inputs.map(input => input.text)).toEqual(texts);
     expect(memory.summaries.at(-1)?.text).toBe(summary.summary);
     expect(messages.at(-2)?.content).toBe(expected.checklist);
     if (custom) {
-      expect(messages.at(-3)?.content).toContain('CUSTOM ');
-      expect(settings.apiSettings.prompts.resummary2).toBe('CUSTOM {{content}}\nBUDGET {{target_min}}-{{target_max}}');
+      expect(messages.at(-1)?.content).toContain('CUSTOM ');
+      expect(settings.apiSettings.prompts[key]).toBe(template);
     }
   });
 
@@ -1054,7 +1060,8 @@ describe('automatic contiguous compression', () => {
         await vi.waitFor(() => expect(summaryResponses[0]).toMatchObject({
           title: `自动 L${level + 1} 总结`, attempts: [{ kind: 'ready' }],
         }));
-        expect(vi.mocked(client.requestViaMainApi).mock.calls.at(-1)![0].at(-3)?.content).toContain(`人工确认第${level}层`);
+        const nextMessages = vi.mocked(client.requestViaMainApi).mock.calls.at(-1)![0];
+        expect(nextMessages.find(m => m.role === 'user')?.content).toContain(`人工确认第${level}层`);
       }
     }
     expect(client.requestViaMainApi).toHaveBeenCalledTimes(4);
@@ -1488,7 +1495,9 @@ describe('逐层修订的 AI 草稿', () => {
     try {
       await draftHigherCorrection(target.id, () => true);
       const messages = vi.mocked(client.requestViaMainApi).mock.calls[0][0];
-      expect(messages.slice(0, -4)).toEqual(enabled ? [{ role: 'system', content: JAILBREAK_PROMPT }] : []);
+      expect(messages.slice(0, -3)).toEqual(enabled ? [{ role: 'system', content: JAILBREAK_PROMPT }] : []);
+      expect(messages.slice(-3).map(m => m.role)).toEqual(['system', 'system', 'user']);
+      expect(messages.map(m => m.content).join('\n')).not.toMatch(/thinking|预填充|prefill|检查记录/i);
     } finally {
       settings.apiSettings.resummaryJailbreak = original;
     }

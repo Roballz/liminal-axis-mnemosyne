@@ -17,7 +17,7 @@ import { toast } from '@/st/toast';
 import { addSummary, createNpcPresenceClassifier, deriveMemory, finalizeDelta, fmtVarOpsInline, getLeaf, invalidateSummaryAncestors, itemChangesOf, leafValid, makeLeafId, pruneBrokenComps, syncItemLogFromMessage } from './apply';
 import { extractJsonObject } from './json';
 import { clearInjection, refreshInjection, renderHistoryNodes, selectHistoryNodesBefore } from './inject';
-import { buildBatchSummaryPrompt, buildBatchThinking, buildCharCardSystem, buildPersonaSystem, buildResummaryPrompt, buildSummaryPrompt, buildSummaryThinking, buildWorldInfoSystem, fmtItemLogInline, JAILBREAK_PROMPT, RESUMMARY_THINKING_PREFILL, selectRecentResolvedPlans } from './prompts';
+import { buildBatchSummaryPrompt, buildBatchThinking, buildCharCardSystem, buildPersonaSystem, buildResummaryPrompt, buildSummaryPrompt, buildSummaryThinking, buildWorldInfoSystem, fmtItemLogInline, JAILBREAK_PROMPT, selectRecentResolvedPlans } from './prompts';
 import { clampToTimeTags, cleanBody, parseTimeRange, syncTimeTagRegex, writeItemLogTag, writeVarLogTag } from './timeTag';
 import { renderSourceHints, type SourceExcerpt } from './sourceHints';
 import { memory, recomputeDerived, scheduleLeafFlush, saveMemory } from './store';
@@ -1764,9 +1764,8 @@ function buildResummaryMessages(
   }
   messages.push(
     { role: 'system', content: prompt.system },
-    { role: 'user', content: prompt.user + renderSourceHints(sources) },
     { role: 'system', content: prompt.checklist },
-    { role: 'assistant', content: RESUMMARY_THINKING_PREFILL },
+    { role: 'user', content: prompt.user + renderSourceHints(sources) },
   );
   return messages;
 }

@@ -10,8 +10,7 @@ import {
   JAILBREAK_PROMPT,
   RESUMMARY_PROMPT,
   RESUMMARY2_PROMPT,
-  RESUMMARY_THINKING_CHECKLIST,
-  RESUMMARY_THINKING_PREFILL,
+  RESUMMARY_CHECKLIST,
   RULE_ABSOLUTE_TIME_LANGUAGE,
   RULE_SUMMARY_TIME_ANCHOR,
   RULE_ITEMS,
@@ -110,7 +109,7 @@ describe('summary composition contract', () => {
     }
     expect(RESUMMARY_PROMPT).toContain('核心动作不能空泛化');
     expect(RESUMMARY_PROMPT).not.toContain('严禁将具体动作抽象化');
-    for (const checklist of [THINKING_CHECKLIST, buildBatchThinking(2).checklist, RESUMMARY_THINKING_CHECKLIST]) {
+    for (const checklist of [THINKING_CHECKLIST, buildBatchThinking(2).checklist, RESUMMARY_CHECKLIST]) {
       expect(checklist).not.toContain(RULE_SUMMARY_COMPOSITION);
     }
   });
@@ -201,13 +200,12 @@ describe('summary fact workflow', () => {
     expect(SUMMARY_FACT_PREPARATION + SUMMARY_FACT_VERIFICATION).not.toMatch(/例如|比如|孤儿院|联赛|二转|三转/);
   });
 
-  it('uses brief visible records and keeps each checklist within a compact size budget', () => {
+  it('keeps L0 visible records and bounds the length of its checklists', () => {
     for (const [checklist, maxChars] of [
       // 单楼清单扩充字段核对规则后约 7200 字符,保留适度增长余量。
       [THINKING_CHECKLIST, 8000],
       // 批量清单扩充后约 1850 字符,采用同样的有界余量。
       [buildBatchThinking(2).checklist, 2200],
-      [RESUMMARY_THINKING_CHECKLIST, 1300],
     ] as const) {
       expectFactWorkflow(checklist);
       expect(checklist.length).toBeLessThan(maxChars);
@@ -224,16 +222,15 @@ describe('summary fact workflow', () => {
     expect(THINKING_CHECKLIST).toContain('确无变化的模块可合并注明无变化,但不能跳过核查');
   });
 
-  it('gives compression its own checklist and prefill without ledger updates', () => {
-    expectFactWorkflow(RESUMMARY_THINKING_CHECKLIST);
-    expect(RESUMMARY_THINKING_CHECKLIST).toContain(SUMMARY_OUTPUT_PROTOCOL);
-    expect(RESUMMARY_THINKING_CHECKLIST).toContain('待融合摘要就是本次事实来源');
-    expect(RESUMMARY_THINKING_CHECKLIST).toContain('不得恢复输入中已缺失的事实');
-    expect(RESUMMARY_THINKING_CHECKLIST).toContain('需要定位时沿用输入的 [编号]');
-    expect(RESUMMARY_THINKING_CHECKLIST).toContain('不逐段填表');
-    expect(RESUMMARY_THINKING_CHECKLIST).toContain('根键只有 summary');
-    expect(RESUMMARY_THINKING_CHECKLIST).not.toContain('items.add');
-    expect(RESUMMARY_THINKING_PREFILL).toBe('<thinking>');
+  it('keeps L1 fact checks without requesting any separate record or ledger updates', () => {
+    expect(RESUMMARY_CHECKLIST.length).toBeLessThan(1300);
+    expectFactWorkflow(RESUMMARY_CHECKLIST);
+    expect(RESUMMARY_CHECKLIST).not.toContain(SUMMARY_OUTPUT_PROTOCOL);
+    expect(RESUMMARY_CHECKLIST).toContain('待融合摘要就是本次事实来源');
+    expect(RESUMMARY_CHECKLIST).toContain('不得恢复输入中已缺失的事实');
+    expect(RESUMMARY_CHECKLIST).toContain('按输入的 [编号] 定位');
+    expect(RESUMMARY_CHECKLIST).toContain('根键只有 summary');
+    expect(RESUMMARY_CHECKLIST).not.toContain('items.add');
   });
 
   it('checks final state operations without repeating field audits or inferring offscreen changes', () => {
@@ -308,7 +305,7 @@ describe('relationship retention and departure protocol', () => {
     expect(RESUMMARY2_PROMPT).toContain('材料仅有转述时沿用转述');
     expect(RESUMMARY2_PROMPT).not.toContain('独立语义单元保留一句');
     expect(RESUMMARY2_PROMPT).not.toContain('购物、换衣、调情等过程');
-    expect(RESUMMARY_THINKING_CHECKLIST).toContain('关系线保留');
+    expect(RESUMMARY_CHECKLIST).toContain('关系线保留');
     expect(THINKING_CHECKLIST).toContain('关系线保留');
   });
 
@@ -400,7 +397,8 @@ describe.each(['detailed', 'concise'] as const)('prompt assembly (%s)', verbosit
     }
     expect(prompt).toContain(RULE_ABSOLUTE_TIME_LANGUAGE);
     expect(prompt).not.toContain(SUMMARY_OUTPUT_PROTOCOL);
-    expect(parts.checklist).toContain(SUMMARY_OUTPUT_PROTOCOL);
+    expect(parts.checklist).toContain('只输出一个根键只有 summary 的 JSON 对象');
+    expect(prompt + parts.checklist).not.toMatch(/<\/?think(?:ing)?>|预填充|prefill|检查块|检查记录|简记|闭合|先输出核查/i);
     expect(prompt).not.toContain(SUMMARY_FACT_PREPARATION);
     expect(prompt).not.toMatch(/不要思维链|不要输出思维链|严禁输出 JSON 以外/);
     expect(prompt).not.toMatch(/\{\{\w+\}\}/);
@@ -433,10 +431,9 @@ describe.each(['detailed', 'concise'] as const)('prompt assembly (%s)', verbosit
       expect(parts.system).not.toContain('只输出 JSON,不要思维链。');
       expect(parts.system).toContain(RULE_ABSOLUTE_TIME_LANGUAGE);
     }
-    for (const checklist of [THINKING_CHECKLIST, RESUMMARY_THINKING_CHECKLIST]) {
-      expect(checklist).toContain(SUMMARY_OUTPUT_PROTOCOL);
-      expect(checklist).toContain('自定义模板中的输出限制仅约束最终 JSON 部分');
-    }
+    expect(THINKING_CHECKLIST).toContain(SUMMARY_OUTPUT_PROTOCOL);
+    expect(THINKING_CHECKLIST).toContain('自定义模板中的输出限制仅约束最终 JSON 部分');
+    expect(RESUMMARY_CHECKLIST).not.toContain('自定义模板中的输出限制仅约束最终 JSON 部分');
   });
 });
 
@@ -517,6 +514,32 @@ describe('instruction and material boundaries', () => {
     expect(parts.system).not.toMatch(/\{\{\w+\}\}/);
   });
 
+  it.each([1, 2])('strips copied legacy instructions before filling macros, without editing settings or sources (level=%s)', level => {
+    const key = level === 1 ? 'resummary' : 'resummary2';
+    const old = level === 1
+      ? '压缩为一段({{resummary_words}} 字),先输出检查记录,再输出最终 JSON 对象。\n- 检查记录之后的最终 JSON 格式如下:'
+      : '上限 {{target_max}}\n- 先简记核查结果，再一次性输出最终 JSON：';
+    const copied = level === 1 ? SUMMARY_OUTPUT_PROTOCOL : SUMMARY_OUTPUT_PROTOCOL.split('\n').slice(1, 4).join('\r\n');
+    const custom = `保留我的格式\n${old}\n{{content}}\n\n${copied}\n保留末行`;
+    apiSettings.prompts[key] = custom;
+    const content = '材料中的原句「<thinking>」和「- 先简记核查结果，再一次性输出最终 JSON：」';
+    const parts = buildResummaryPrompt({ ...args, content, level });
+    expect(parts.user).toContain(content);
+    expect(parts.user).toContain('保留我的格式');
+    expect(parts.user).toContain('保留末行');
+    expect(parts.user.replace(content, '')).not.toMatch(/thinking|预填充|检查记录|简记核查|\{\{/);
+    expect(apiSettings.prompts[key]).toBe(custom);
+  });
+
+  it.each([1, 2])('omits explicit custom prefill clauses but preserves nearby rules and macros (level=%s)', level => {
+    const key = level === 1 ? 'resummary' : 'resummary2';
+    const custom = '保留日期，先写 <thinking>核对</thinking>，保留人名。\n继续预填充；assistant prefill: <thinking>{{content}}';
+    apiSettings.prompts[key] = custom;
+    const parts = buildResummaryPrompt({ ...args, content: '来源文本', level });
+    expect(parts.user).toBe('保留日期，保留人名。\n来源文本');
+    expect(apiSettings.prompts[key]).toBe(custom);
+  });
+
   it('treats a saved exact default as built-in while keeping complete templates available to the editor', () => {
     const before = [
       buildSummaryPrompt(args),
@@ -531,7 +554,11 @@ describe('instruction and material boundaries', () => {
     ]).toEqual(before);
     for (const template of [SUMMARY_PROMPT, RESUMMARY_PROMPT, RESUMMARY2_PROMPT]) {
       expect(template).toContain('{{content}}');
-      expect(template).toContain(SUMMARY_OUTPUT_PROTOCOL);
+      if (template === SUMMARY_PROMPT) expect(template).toContain(SUMMARY_OUTPUT_PROTOCOL);
+      else {
+        expect(template).toContain('只输出以下格式的 JSON 对象');
+        expect(template).not.toMatch(/thinking|预填充|prefill|检查记录|简记核查/i);
+      }
       expect(template).toContain('【输出');
     }
   });
@@ -557,7 +584,7 @@ describe('v1.4.15 scoped default prompt fusion', () => {
       expect(parts.system).toContain('概率程度不能被压没或改强改弱');
       expect(parts.system).toContain('建议、计划做、已决定、已启动与已完成保持原阶段');
     }
-    for (const checklist of [buildSummaryThinking(args.user).checklist, buildBatchThinking(2).checklist, RESUMMARY_THINKING_CHECKLIST]) {
+    for (const checklist of [buildSummaryThinking(args.user).checklist, buildBatchThinking(2).checklist, RESUMMARY_CHECKLIST]) {
       expect(checklist).toContain('标明亲见/转述/声称/推测来源');
       expect(checklist).toContain('条件与结果逐项对应,不得错误串接命题');
       expect(checklist).toContain('“极可能”不降成“可能”');

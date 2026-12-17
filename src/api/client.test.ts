@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ApiChannel } from '@/api/settings';
 import * as context from '@/st/context';
 import type { STContext } from '@/st/context';
-import { RESUMMARY_THINKING_CHECKLIST, RESUMMARY_THINKING_PREFILL } from '@/memory/prompts';
+import { buildResummaryPrompt, buildSummaryThinking } from '@/memory/prompts';
 import { buildRequestBody, requestCompletion, requestViaMainApi } from './client';
 
 const channel: ApiChannel = {
@@ -92,7 +92,7 @@ describe('buildRequestBody:思考强度与两条源分支', () => {
   });
 });
 
-describe('visible compression audit transport', () => {
+describe('summary prefill transport', () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
@@ -101,7 +101,7 @@ describe('visible compression audit transport', () => {
   it.each([
     [true, false], [false, false],
     [true, true], [false, true],
-  ] as const)('keeps the checklist and raw audit (prefill=%s, stream=%s)', async (prefill, stream) => {
+  ] as const)('applies prefill only to L0 and accepts legacy replies (prefill=%s, stream=%s)', async (prefill, stream) => {
     vi.spyOn(context, 'getContext').mockReturnValue({
       getRequestHeaders: () => ({ 'Content-Type': 'application/json' }),
     } as unknown as STContext);
@@ -109,21 +109,31 @@ describe('visible compression audit transport', () => {
     const response = stream
       ? new Response(`data: ${JSON.stringify({ choices: [{ delta: { content: raw } }] })}\n\ndata: [DONE]\n\n`)
       : Response.json({ choices: [{ message: { content: raw } }] });
-    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(response);
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValueOnce(response.clone()).mockResolvedValueOnce(response);
     vi.stubGlobal('fetch', fetchMock);
+    const leaf = buildSummaryThinking('User');
     const messages = [
-      { role: 'system' as const, content: 'Task schema and compression rules.' },
-      { role: 'user' as const, content: 'Compress the supplied summaries.' },
-      { role: 'system' as const, content: RESUMMARY_THINKING_CHECKLIST },
-      { role: 'assistant' as const, content: RESUMMARY_THINKING_PREFILL },
+      { role: 'system' as const, content: 'Task schema and rules.' },
+      { role: 'user' as const, content: 'Summarize the supplied text.' },
+      { role: 'system' as const, content: leaf.checklist },
+      { role: 'assistant' as const, content: leaf.prefill },
     ];
 
     expect(await requestCompletion({ ...channel, prefill, stream }, messages)).toBe(raw);
     const body = JSON.parse(fetchMock.mock.calls[0][1]?.body as string);
     expect(body.messages).toEqual(prefill ? messages : messages.slice(0, -1));
-    expect(body.messages[0]).toEqual(messages[0]);
-    expect(body.messages).toContainEqual({ role: 'system', content: RESUMMARY_THINKING_CHECKLIST });
     expect(messages).toHaveLength(4);
+
+    const parts = buildResummaryPrompt({ user: 'User', char: 'Character', content: 'Facts.', level: 2 });
+    const higher = [
+      { role: 'system' as const, content: parts.system },
+      { role: 'system' as const, content: parts.checklist },
+      { role: 'user' as const, content: parts.user },
+    ];
+    expect(await requestCompletion({ ...channel, prefill, stream }, higher)).toBe(raw);
+    const sent = JSON.parse(fetchMock.mock.calls[1][1]?.body as string);
+    expect(sent.messages).toEqual(higher);
+    expect(JSON.stringify(sent.messages)).not.toMatch(/thinking|预填充|prefill|检查记录/i);
   });
 });
 

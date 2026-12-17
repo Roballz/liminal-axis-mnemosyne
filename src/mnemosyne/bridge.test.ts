@@ -1436,7 +1436,9 @@ test('manual higher rebuild saves immediately when success preview is off', asyn
   api.apiSettings.resummaryJailbreak = false;
   try {
     await regenerateHigherSummary('high');
-    expect(vi.mocked(client.requestViaMainApi).mock.calls[0][0]).toHaveLength(4);
+    const messages = vi.mocked(client.requestViaMainApi).mock.calls[0][0];
+    expect(messages.map(m => m.role)).toEqual(['system', 'system', 'user']);
+    expect(messages.map(m => m.content).join('\n')).not.toMatch(/thinking|预填充|prefill|检查记录/i);
   } finally {
     api.apiSettings.resummaryJailbreak = previous;
   }

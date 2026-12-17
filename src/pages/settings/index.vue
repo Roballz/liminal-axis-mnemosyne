@@ -1895,7 +1895,7 @@ function exportPublicApiDocument() {
           <span class="bbs-modal-label">发送预填充</span>
           <input v-model="editingChannel.prefill" type="checkbox" class="bbs-checkbox" />
         </label>
-        <span class="bbs-field-hint">默认开。若副 API 报错信息里出现 prefill 字样,关掉它即可。</span>
+        <span class="bbs-field-hint">仅用于单楼和批量摘要，默认开启。若副 API 提示不支持 prefill，可关闭。L1 及以上总结始终不发送预填充。</span>
         <label class="bbs-modal-field">
           <span class="bbs-modal-label">排除参数</span>
           <input

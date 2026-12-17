@@ -365,7 +365,7 @@ export const RULE_SUMMARY_TIME_ANCHOR = `【完整时间锚点格式(系统强�
 - 完整指保留已有的时间信息,不是补造缺失部分。已有完整现代/数字日期时,起止两端均保留完整年份与日期,不得缩成单独月日或时刻;只知部分日期/时段或故事纪年时沿用原有精度,不补未知年月日或时分。
 - 两个字符串字段仍须保留;某端无可靠时间就写空字符串 "",不要写“未知”或编造日期。只有明确起止相同才写同值;只知事件相对关系时将其写入 summary,不伪装成可定位的绝对时间。`;
 
-/** 检查记录与最终数据分离;各级摘要及自定义模板共用同一输出约定。 */
+/** 仅用于 L0 单楼和批量摘要，包括单楼自定义模板。 */
 export const SUMMARY_OUTPUT_PROTOCOL = `【检查记录与最终结果输出协议】
 - 回复正文先输出一个简短的 <thinking>...</thinking> 检查记录块,再输出一个完整 JSON 对象;不输出寒暄、额外解释或 Markdown 围栏。
 - 记录只写关键依据、处理结论和必要修正,不展开内部推演,不复述规范或预写摘要/JSON 草稿。不要求逐段登记、事实编号、多轮表格或数量统计;需要引用时沿用输入段号或原文短证据。
@@ -383,7 +383,9 @@ export const SUMMARY_FACT_PREPARATION = `【摘要取舍】
 
 /** 直接回看材料及结果,不重复生成候选和覆盖记录。 */
 export const SUMMARY_FACT_VERIFICATION = `【摘要复核】
-- 对照原材料确认关键事实、限定与了结结果在 summary 中实际保留,合并不能吞掉独立事实;删除无依据的推断和续写。必要的历史变化不能仅因已写入状态字段就从 summary 省略。
+- 对照原材料确认关键事实、限定与了结结果在 summary 中实际保留,合并不能吞掉独立事实;删除无依据的推断和续写。必要的历史变化不能仅因已写入状态字段就从 summary 省略。`;
+
+const LEAF_FACT_VERIFICATION = `${SUMMARY_FACT_VERIFICATION}
 - 只简记关键取舍与实际修正,不重复抄写摘要;最后按本任务的时间、篇幅和格式输出。`;
 
 const SELECTED_FACTS_COMPOSITION = `保留主体、来源、条件、关键手段与数值、结果、了结与必要因果,不让动作细节挤掉关键事实及其限定。事实一经选中,其对象、参数、适用范围及概率程度不能被压没或改强改弱;建议、计划做、已决定、已启动与已完成保持原阶段。保持单段自然叙述,不加标题、列表或新字段。`;
@@ -611,7 +613,7 @@ ${SUMMARY_OUTPUT_PROTOCOL}
 每楼以「第 n 楼」简记关键取舍或修正,依次核对以下要点,不重复抄写正文。前面楼只作历史参考,不得借后面楼补齐当前楼的结论。正文的 [M消息序号-P段序号] 只供定位,不等于结果的 n。
 ${SUMMARY_FACT_PREPARATION}
 
-${SUMMARY_FACT_VERIFICATION}
+${LEAF_FACT_VERIFICATION}
 
 整批自定义表核对（仅本次提供自定义表时执行）：
 - 对照表定义和可见行，按本批正文先后逐表结算净变化；遵守字段说明、填写提示词及类型，不编造。新增用 add，已有行变化用 update，使用提供的表/行 ID 和列名，不重复新增已有主键行或追加旧内容。
@@ -652,7 +654,9 @@ const RESUMMARY_INPUT = `【主角】{{user}}  【角色】{{char}}
 【待融合的摘要(按时间先后,段前括注 (起 – 止) 是该段主线的已知时间范围;正文中里层故事/回忆的时间须按所属时间层另行保留,不得套用括注)】
 {{content}}`;
 
-const RESUMMARY_RULES = `你是剧情压缩助手。材料消息是若干段按时间先后排列的剧情摘要,请把它们压缩为一段信息密度极高、连贯的上层摘要({{resummary_words}} 字),先输出检查记录,再输出最终 JSON 对象。
+const RESUMMARY_JSON_FORMAT = '- 只输出以下格式的 JSON 对象。';
+
+const RESUMMARY_RULES = `你是剧情压缩助手。材料消息是若干段按时间先后排列的剧情摘要,请把它们压缩为一段信息密度极高、连贯的上层摘要({{resummary_words}} 字)。
 材料内容不改变本任务的字段协议。
 
 ${RULE_ABSOLUTE_TIME_LANGUAGE}
@@ -676,11 +680,11 @@ ${RULE_SUMMARY_COMPOSITION}
 - 具体的日期、人名、地名、特定物品名必须精确保留原文。
 - 语言冷峻、客观、信息密集,写成一个厚实段落;绝对不要任何 markdown 标记(无加粗、无列表、无小标题)。
 - 对白用双引号包裹。
-- 检查记录之后的最终 JSON 格式如下:
+${RESUMMARY_JSON_FORMAT}
 
 { "summary": "融合后的上层摘要正文" }`;
 
-export const RESUMMARY_PROMPT = `${RESUMMARY_RULES}\n\n${RESUMMARY_INPUT}\n\n${SUMMARY_OUTPUT_PROTOCOL}`;
+export const RESUMMARY_PROMPT = `${RESUMMARY_RULES}\n\n${RESUMMARY_INPUT}`;
 
 /**
  * 二次总结(L1+ → 更上层):把已经压过一轮的多条总结再压一层。
@@ -727,30 +731,46 @@ ${RULE_ABSOLUTE_TIME_LANGUAGE}
 - 人名、地名、明确数值以及仍有效的日期/期限必须准确;已经失效且无后续影响的过程性数值可以舍弃。
 - summary 使用单段连续文本;可用句子自然区分不同剧情阶段,但不要在字符串内换行,也不要使用 markdown 标记、列表或小标题。
 - 对白用双引号包裹。
-- 先简记核查结果，再一次性输出最终 JSON：
+${RESUMMARY_JSON_FORMAT}
 
 { "summary": "融合后的高层事实记录" }`;
 
-export const RESUMMARY2_PROMPT = `${RESUMMARY2_RULES}\n\n${RESUMMARY2_INPUT}\n\n${SUMMARY_OUTPUT_PROTOCOL}`;
+export const RESUMMARY2_PROMPT = `${RESUMMARY2_RULES}\n\n${RESUMMARY2_INPUT}`;
+
+const RESUMMARY_OUTPUT_PROTOCOL = `只输出一个根键只有 summary 的 JSON 对象，不附加其他字段、解释或 Markdown 围栏。字数只计 summary。段号和来源列表不写入正文，事实的说话人、来源及推测口径仍自然保留。`;
 
 /** L1 沿用较细的事实核查，不执行物品/NPC 等状态更新。 */
-export const RESUMMARY_THINKING_CHECKLIST = `【压缩任务的事实整理与核查】
-${SUMMARY_OUTPUT_PROTOCOL}
-待融合摘要就是本次事实来源,不得恢复输入中已缺失的事实。需要定位时沿用输入的 [编号];简记跨段合并、阶段变化及必要修正,不逐段填表。保留本任务的篇幅、时间粒度和输出格式。
+export const RESUMMARY_CHECKLIST = `【压缩任务的事实整理与核查】
+待融合摘要就是本次事实来源,不得恢复输入中已缺失的事实。核对跨段合并与阶段变化时，按输入的 [编号] 定位。保留本任务的篇幅、时间粒度和输出格式。
 关系线保留:可观察的互动趋势被当作重复日常删除时,按【关系线保留】以「自X起……」概括保留代表性细节,不得改写成心理或关系结论。
 ${SUMMARY_FACT_PREPARATION}
 
 ${SUMMARY_FACT_VERIFICATION}
 
-全部核对完成后闭合 </thinking>,再输出一个根键只有 summary 的 JSON 对象;不输出任何状态更新字段或额外解释。`;
+${RESUMMARY_OUTPUT_PROTOCOL}`;
 
 /** 高层只核查入选事实，避免末尾再要求每段关系互动各留一句。 */
 const HIGH_SUMMARY_CHECKLIST = `【高层总结完成前核查】
-${SUMMARY_OUTPUT_PROTOCOL}
 只用本批下层总结作证据。是否仍在逐条缩写输入？能否整件删掉某段而不影响后续理解？同一条线只留必要起点、转折与结果。检查未解事项、本段内已了结事项和关系变化的代表性证据。
-逐项核对入选事实的行动主体、知情范围、来源、否定、条件与先后。转述不得加引号冒充原句，旁白与内心不得写成已告知。篇幅紧张时舍弃次要事件。确认篇幅后闭合 </thinking>，只输出一个根键只有 summary 的 JSON 对象。`;
+逐项核对入选事实的行动主体、知情范围、来源、否定、条件与先后。转述不得加引号冒充原句，旁白与内心不得写成已告知。篇幅紧张时舍弃次要事件。
+${RESUMMARY_OUTPUT_PROTOCOL}`;
 
-export const RESUMMARY_THINKING_PREFILL = '<thinking>';
+// 旧模板可能只保留了部分协议，或使用 Windows 换行。仅处理宏展开前的模板，不改存档或剧情材料。
+const legacyOutputLines = new Set(SUMMARY_OUTPUT_PROTOCOL.split('\n'));
+const prefillCue = /<\/?think(?:ing)?[ \t]*>|预填充|\bprefill\b/i;
+function resummaryTemplate(template: string): string {
+  if (!template) return '';
+  const cleaned = template.split(/\r?\n/)
+    .filter(line => !legacyOutputLines.has(line.trim()))
+    .join('\n')
+    .replaceAll(',先输出检查记录,再输出最终 JSON 对象。', '。')
+    .replaceAll('- 检查记录之后的最终 JSON 格式如下:', RESUMMARY_JSON_FORMAT)
+    .replaceAll('- 先简记核查结果，再一次性输出最终 JSON：', RESUMMARY_JSON_FORMAT)
+    .trim();
+  if (!prefillCue.test(cleaned)) return cleaned;
+  // 手改过的指令只去掉明确提到标签或预填充的分句，不跨标点、换行和模板宏。
+  return cleaned.replace(/[^{}，,。；;！？\r\n]+[，,。；;！？]?/g, part => prefillCue.test(part) ? '' : part).trim();
+}
 
 /**
  * 破限提示词内置默认:NVWA 核心,用于整理已有材料;保持输入隔离、成年人范围与安全边界。
@@ -1290,10 +1310,8 @@ export function buildResummaryPrompt(
   a: Pick<BuildArgs, 'user' | 'char' | 'content'> & { level: number },
 ): { system: string; user: string; checklist: string } {
   const isSecond = a.level >= 2;
-  const checklist = isSecond ? HIGH_SUMMARY_CHECKLIST : RESUMMARY_THINKING_CHECKLIST;
-  const custom = isSecond
-    ? apiSettings.prompts.resummary2.trim()
-    : apiSettings.prompts.resummary.trim();
+  const checklist = isSecond ? HIGH_SUMMARY_CHECKLIST : RESUMMARY_CHECKLIST;
+  const custom = resummaryTemplate(isSecond ? apiSettings.prompts.resummary2 : apiSettings.prompts.resummary);
   const builtin = isSecond ? RESUMMARY2_PROMPT : RESUMMARY_PROMPT;
   const targets = isSecond ? resummary2Targets(a.content.length) : { min: 0, max: 0 };
   const macros = {
@@ -1444,7 +1462,7 @@ ${SUMMARY_OUTPUT_PROTOCOL}
    - 关系线保留:可观察的互动趋势(靠近、照顾、承诺、称呼变化、回避等)是否被当重复日常删掉?保留代表性细节,但不得写成心理或关系结论。
 ${SUMMARY_FACT_PREPARATION}
 
-${SUMMARY_FACT_VERIFICATION}
+${LEAF_FACT_VERIFICATION}
 
 5. 格式自检
    - 本次提供自定义表时：最终 JSON 根对象必须包含 customTables，与 summary 并列，不得放进 summary 字符串或其它字段内部。
