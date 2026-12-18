@@ -176,10 +176,13 @@ describe('每条生活细节都有明确主语', () => {
   it.each(['', 'CUSTOM {{content}}', 'CUSTOM {{lifedetails_block}} {{content}}'])('默认/自定义模板带人物协议和完整旧档案: %s', custom => {
     settings.apiSettings.prompts.summary = custom;
     const prompt = buildSummaryPrompt(promptArgs);
-    expect(prompt.system).toContain('每条 add 必须带 subject');
-    expect(prompt.system).toContain('主角固定写字面值 "user"');
-    expect(prompt.system).toContain('主要角色');
-    expect(prompt.system).not.toContain('NPC 的细节不记这里');
+    const rules = custom ? prompt.afterUser : prompt.system;
+    expect(rules).toContain('每条 add 必须带 subject');
+    expect(rules).toContain('主角固定写字面值 "user"');
+    expect(rules).toContain('主要角色');
+    const sent = [prompt.system, prompt.user, prompt.afterUser].join('\n');
+    expect(sent.split(RULE_LIFE_DETAILS)).toHaveLength(2);
+    expect(sent).not.toContain('NPC 的细节不记这里');
     expect(prompt.user.split(`林舟：${detail().text}`)).toHaveLength(2);
     expect(prompt.user.split(`艾琳：${detail().text}`)).toHaveLength(2);
     expect(prompt.user).toContain('d2.');

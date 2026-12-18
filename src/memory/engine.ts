@@ -4,7 +4,7 @@ import { generatedTags, normalizeTags, type EventHint } from './contextTags';
 import { describePlanWrite } from './plan-write';
 import { eventHintsBefore } from '@/mnemosyne/events';
 import { activeLibrary } from '@/mnemosyne/db';
-import { SUMMARY_TAG_PROTOCOL, PLAN_PROGRESS_PROTOCOL } from './prompts';
+import { SUMMARY_TAG_PROTOCOL, PLAN_PROGRESS_PROTOCOL, summaryStyle } from './prompts';
 import { prepareSummaryTables, parseSummaryTableResult, validateSummaryTableResult, attachTableResult } from '@/mnemosyne/summary-tables';
 import { captureSummaryEvidence, assertSummaryEvidence, attachSummaryEvidence, beginVisibleSummaryCommit, syncDaily, keepHigherMergeSources, hostScope } from '@/mnemosyne/bridge';
 import type { ChatMsg } from '@/api/client';
@@ -1297,6 +1297,7 @@ export async function eventCreationContext(floor: number, view?: import('@/mnemo
   if (persona) messages.push({ role: 'system', content: buildPersonaSystem(persona) });
   if (worldInfo) messages.push({ role: 'system', content: buildWorldInfoSystem(worldInfo) });
   messages.push({ role: 'system', content: prompt.system }, { role: 'user', content: prompt.user });
+  if (prompt.afterUser) messages.push({ role: 'system', content: prompt.afterUser });
   return messages;
 }
 /** Edit dialog: use the configured summary prompt and sender, apply only the returned prose. */
@@ -1322,8 +1323,11 @@ export async function draftFloorCorrection(floor: number, guard: () => boolean) 
     const system = [apiSettings.prompts.jailbreak.trim() || JAILBREAK_PROMPT,
       charCard && buildCharCardSystem(charCard), persona && buildPersonaSystem(persona),
       worldInfo && buildWorldInfoSystem(worldInfo), prompt.system].filter(Boolean).join('\n\n');
-    const raw = await sender.send([{ role: 'system', content: system },
-      { role: 'user', content: prompt.user + '\n本次仅修订本楼摘要，返回非空 summary；tags 可提供 mentioned、concepts、hooks，新草稿中确认应清除某类标签时给空数组。' }], { beforeFallback: current });
+    const instruction = '本次仅修订本楼摘要，返回非空 summary；tags 可提供 mentioned、concepts、hooks，新草稿中确认应清除某类标签时给空数组。';
+    const messages: ChatMsg[] = [{ role: 'system', content: system }, { role: 'user', content: prompt.user }];
+    if (prompt.afterUser) messages.push({ role: 'system', content: prompt.afterUser });
+    messages[messages.length - 1].content += `\n${summaryStyle(prompt.summaryWords)}\n${instruction}`;
+    const raw = await sender.send(messages, { beforeFallback: current });
     current();
     const result = extractJsonObject<SummaryDelta>(raw);
     const text = llmString(result?.summary);
@@ -1355,7 +1359,7 @@ async function summarizeFloorWork(
 
   const tableRequest = await prepareSummaryTables(mnEvidence?.view, chat, [aiFloor]);
   if (tableRequest) { prompt.system += tableRequest.system; prompt.user += tableRequest.user; }
-  const { checklist, prefill } = buildSummaryThinking(ctx.name1);
+  const { checklist, prefill } = buildSummaryThinking(ctx.name1, prompt.summaryWords);
   const messages: ChatMsg[] = [];
   const jb = apiSettings.prompts.jailbreak.trim() || JAILBREAK_PROMPT;
   if (jb) messages.push({ role: 'system', content: jb });
@@ -1365,7 +1369,7 @@ async function summarizeFloorWork(
   messages.push(
     { role: 'system', content: prompt.system },
     { role: 'user', content: prompt.user },
-    { role: 'system', content: checklist },
+    { role: 'system', content: prompt.afterUser ? `${prompt.afterUser}\n\n${checklist}` : checklist },
     { role: 'assistant', content: prefill },
   );
   options.onRequestStart?.();
@@ -1548,7 +1552,7 @@ async function summarizeBatchWork(
   if (aliases.length) prompt.user += `\n称呼对照（只读，每项为[主名,别名列表]，不代表在场）：${JSON.stringify(aliases)}`;
   const tableRequest = await prepareSummaryTables(mnEvidence?.view, chat, block);
   if (tableRequest) { prompt.system += tableRequest.system + '\n本次为批量摘要：保留根对象 floors，customTables 放在根对象与 floors 并列，返回整批按顺序结算后的净变化，不放进各楼对象。'; prompt.user += tableRequest.user; }
-  const { checklist, prefill } = buildBatchThinking(block.length);
+  const { checklist, prefill } = buildBatchThinking(block.length, prompt.summaryWords);
   const messages: ChatMsg[] = [];
   const jb = apiSettings.prompts.jailbreak.trim() || JAILBREAK_PROMPT;
   if (jb) messages.push({ role: 'system', content: jb });

@@ -9,7 +9,7 @@ import type { STContext, STMessage } from '@/st/context';
 import * as notices from '@/st/toast';
 import { recoverSummaryResponse, regenerateFloor, batchBackfill, batchState, cancelBatchBackfill, checkResummary, currentAutoSummaryPromise, currentSummaryPromise, engineState, handleGenerationIntercept, maybeSummarizePrevAi, syncHiddenNow, openingPendingFloor, planBatches, summarizeFloor as prepareSummaryFloor, summarizeSelected as prepareSelected, resummarizeNow, draftFloorCorrection, draftHigherCorrection } from './engine';
 import { selectInjectionNodes } from './inject';
-import { buildBatchThinking, buildResummaryPrompt, buildSummaryThinking, JAILBREAK_PROMPT, RESUMMARY_CHECKLIST, RULE_SUMMARY_COMPOSITION, SUMMARY_OUTPUT_PROTOCOL } from './prompts';
+import { buildBatchThinking, buildResummaryPrompt, buildSummaryThinking, JAILBREAK_PROMPT, RESUMMARY_CHECKLIST, RULE_SUMMARY_COMPOSITION, SUMMARY_PROMPT } from './prompts';
 import { renderSourceHints, SOURCE_HINTS_HEADER } from './sourceHints';
 import { flushLeavesNow, loadMemory, memory } from './store';
 import { createEmptyMemory, type LeafExtra, type SummaryDelta } from './types';
@@ -431,9 +431,9 @@ describe('summary request roles', () => {
     const tail = messages.slice(-4);
     const thinking = buildSummaryThinking('User');
     expect(tail).toEqual([
-      { role: 'system', content: expect.stringContaining(custom ? '【柏宝书主角档案兼容协议】' : '【物品规则】') },
+      { role: 'system', content: expect.stringContaining(custom ? '【摘要时间语言铁律】' : '【物品规则】') },
       { role: 'user', content: expect.stringContaining('The first response.') },
-      { role: 'system', content: thinking.checklist },
+      { role: 'system', content: expect.stringContaining(thinking.checklist) },
       { role: 'assistant', content: thinking.prefill },
     ]);
     expect(tail[0].content).not.toContain('The first response.');
@@ -444,8 +444,46 @@ describe('summary request roles', () => {
     expect(tail[1].content).not.toContain('═══ 【物品规则】');
     expect(tail[1].content).not.toContain(SOURCE_HINTS_HEADER);
     expect(tail.map(m => m.content).join('\n').split(RULE_SUMMARY_COMPOSITION)).toHaveLength(custom ? 1 : 2);
-    expect(tail.map(m => m.content).join('\n').split(SUMMARY_OUTPUT_PROTOCOL)).toHaveLength(2);
+    const sent = tail.map(m => m.content).join('\n');
+    expect(sent.split('【检查记录与最终结果输出协议】')).toHaveLength(2);
+    expect(sent).toContain('- summary字数 400-900 字。\n- 对白用双引号“”包裹。');
+    if (custom) {
+      expect(tail[1].content).toContain('CUSTOM');
+      for (const protocol of ['【柏宝书主角档案兼容协议】', '【柏宝书时间锚点兼容协议】']) {
+        expect(sent.split(protocol)).toHaveLength(2);
+        expect(tail[2].content).toContain(protocol);
+        expect(tail[2].content.indexOf(protocol)).toBeLessThan(tail[2].content.indexOf(thinking.checklist));
+      }
+    } else {
+      expect(tail[2].content).toBe(thinking.checklist);
+    }
     expect(chat[0].extra?.bbs_leaf?.text).toBe(summary.summary);
+  });
+
+  it('keeps one copy of each shared rule after a one-line default template edit', async () => {
+    settings.apiSettings.prompts.summary = SUMMARY_PROMPT.replace('核心台词大意', '核心台词原句');
+    useChat([message()]);
+    await summarizeFloor(0);
+    const messages = vi.mocked(client.requestViaMainApi).mock.calls[0][0];
+    const sent = messages.map(m => m.content).join('\n');
+    expect(messages.find(m => m.role === 'user')?.content).toContain('核心台词原句');
+    for (const text of ['【主角当前档案规则】', '【摘要时间语言铁律】', '【互动局势卡规则】(sceneFocus',
+      '【生活小档案规则】(lifeDetails', '【检查记录与最终结果输出协议】', '400-900', '对白用双引号“”包裹。']) {
+      expect(sent.split(text), text).toHaveLength(2);
+    }
+  });
+
+  it('keeps correction instructions after the custom template and compatibility rules', async () => {
+    settings.apiSettings.prompts.summary = 'CUSTOM {{content}}';
+    useChat([message(false, { extra: { bbs_leaf: leaf() } })]);
+    await draftFloorCorrection(0, () => true);
+    const messages = vi.mocked(client.requestViaMainApi).mock.calls[0][0];
+    expect(messages.at(-2)).toMatchObject({ role: 'user', content: expect.stringContaining('CUSTOM') });
+    const tail = messages.at(-1)!;
+    expect(tail.role).toBe('system');
+    expect(tail.content).toContain('【柏宝书主角档案兼容协议】');
+    expect(tail.content).toContain('- summary字数 400-900 字。\n- 对白用双引号“”包裹。\n本次仅修订本楼摘要');
+    expect(tail.content).not.toContain('【检查记录与最终结果输出协议】');
   });
 
   it('stores structured changes alongside a brief audit and summary', async () => {

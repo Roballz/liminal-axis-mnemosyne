@@ -366,12 +366,21 @@ export const RULE_SUMMARY_TIME_ANCHOR = `【完整时间锚点格式(系统强�
 - 两个字符串字段仍须保留;某端无可靠时间就写空字符串 "",不要写“未知”或编造日期。只有明确起止相同才写同值;只知事件相对关系时将其写入 summary,不伪装成可定位的绝对时间。`;
 
 /** 仅用于 L0 单楼和批量摘要，包括单楼自定义模板。 */
-export const SUMMARY_OUTPUT_PROTOCOL = `【检查记录与最终结果输出协议】
+const LEGACY_SUMMARY_OUTPUT_PROTOCOL = `【检查记录与最终结果输出协议】
 - 回复正文先输出一个简短的 <thinking>...</thinking> 检查记录块,再输出一个完整 JSON 对象;不输出寒暄、额外解释或 Markdown 围栏。
 - 记录只写关键依据、处理结论和必要修正,不展开内部推演,不复述规范或预写摘要/JSON 草稿。不要求逐段登记、事实编号、多轮表格或数量统计;需要引用时沿用输入段号或原文短证据。
 - 若预填充已打开检查块,直接续写,不要开启第二个块;没有预填充则自行打开。完成后闭合 </thinking>,再输出 JSON。
 - 不新增检查字段,最终 JSON 不含审计段号、来源列表或核查记录;事实的说话人、来源及推测口径仍自然保留。字数只计 summary。
 - 自定义模板中的输出限制仅约束最终 JSON 部分;完整回复顺序以本协议为准,字段与篇幅要求不变。`;
+
+const SUMMARY_STYLE = `- summary字数 {{summary_words}} 字。
+- 对白用双引号“”包裹。`;
+export const SUMMARY_OUTPUT_PROTOCOL = `${LEGACY_SUMMARY_OUTPUT_PROTOCOL}\n${SUMMARY_STYLE}`;
+
+/** 仅修订摘要的请求不附整份检查清单，沿用相同的篇幅与对白格式。 */
+export function summaryStyle(summaryWords: string): string {
+  return fill(SUMMARY_STYLE, { summary_words: summaryWords });
+}
 
 /** 共用少量事实取舍原则,不要求额外的逐段审计表。 */
 export const SUMMARY_FACT_PREPARATION = `【摘要取舍】
@@ -409,20 +418,22 @@ export const RULE_RELATION_MOMENTUM = `═══ 【关系线保留】(摘要与
   ✓ 压缩跨时段时,同类互动若构成可观察的趋势,用「自X起……」概括保留并带代表性细节,不得作为“重复的亲密互动/调情”整段删除。
   ✗ 不得只留“日常相处”“关系有所变化”等空泛概括;也不得把互动改写成“感情升温”“关系恶化”等心理或关系结论——只记可见事实,证据边界不变。`;
 
-/** 摘要撰写规则(summary 字段)。含 {{summary_words}} 宏,由 fill() 填字数。 */
+/** 摘要撰写规则。篇幅与对白格式统一在输出协议中给出。 */
+const SUMMARY_GOAL = '★ 核心目标:为未来的 AI 提供可靠的"前情提要",具体且信息密集';
 export const RULE_SUMMARY_WRITE = `═══ 【摘要撰写规则】(summary 字段,必填) ═══
-★ 核心目标:为未来的 AI 提供可靠的"前情提要",具体且信息密集,字数 {{summary_words}} 字。
+${SUMMARY_GOAL}。
 ★ 视角:【冷酷的监控摄像头视角】+【警察做笔录风格】。只描写视觉可见的动作、听觉可闻的对话、明确写出的事实,禁止任何文学修饰。
 ★ 旁白与信息披露边界:区分未揭露旁白与角色已知的界限,只将真实说出、明确传递的内容写成“说/自述/告诉/承认/透露/解释”,严禁用这些措辞描述仅在旁白(双引号外)或内心出现的角色内心戏、回忆及未向他人揭露的真相秘密,包括用户用第一人称叙述的旁白,都不得记为角色说出口的话,用“此事未向某人/他人透露”等措辞区分。
 ★ 跨楼问答与动作衔接：若本轮开头是回答上一轮问题、对上一轮动作作出反应，先从【前情提要】末尾找到被回应的那句话或动作，在摘要中用一句话衔接两边，写清谁问了什么、谁怎样回答，或谁做了什么、对方怎样回应。只写理解本轮所需的前情。
-★ 必须包含(5W1H):① 核心互动(谁对谁做了/说了什么关键的话,写出具体动作或核心台词大意,只留最有辨识度、最重要的两三句原话);② 状态/情绪(仅限文本明确写出的,客观动作就只写动作,禁止推导"隐秘心态");③ 新情报/结果(推进了什么、获得什么线索、达成什么共识、发生什么变故);④ 伏笔/悬念(若有)。★ 持续事实与背景参照:本轮正文明确揭示、会影响后续理解的客观处境、规则条件及比较关系,即使不推动剧情也应保留;可压缩日常过程,不能连同其中的持续事实一起删除。
+★ 必须包含(5W1H):① 核心互动(谁对谁做了/说了什么关键的话,写出具体动作或核心台词大意,只留最有辨识度、最重要的两三句原话);② 状态/情绪(仅限文本明确写出的,客观动作就只写动作,禁止推导"隐秘心态");③ 新情报/结果(推进了什么、获得什么线索、达成什么共识、发生什么变故);④ 伏笔/悬念(若有)。
+★ 持续事实与背景参照:本轮正文明确揭示、会影响后续理解的客观处境、规则条件及比较关系,即使不推动剧情也应保留;可压缩日常过程,不能连同其中的持续事实一起删除。
 ★ 状态与范围保真:明确变化须保留必要的阶段差异和变化后结果;关键数值连同所属对象、比较关系、适用范围及确定程度保留,不将局部事实泛化,不让旧状态覆盖后来阶段。
 ★ 条件与影响成对保留:对当前局面或后续理解有约束作用的事实,写清条件限制了谁或什么、具体影响及必要程度,不能只留下条件名称;意图、建议、已启动与已完成不得混写。
-★ 时间锚定:按时间先后叙述,保留具体日期/时间、人名、地名、物品名、关键数值;禁止用"不久后/后来/第二天"等模糊词抹除已有真实时间;无绝对锚点时遵循下方绑定故事与事件的降级规则。
+★ 时间锚定:按时间先后叙述,保留具体日期/时间、人名、地名、物品名、关键数值;禁止用"不久后/后来/第二天"等模糊词抹除已有真实时间;无绝对锚点时遵循绑定故事与事件的降级规则。
 ★ 严禁无中生有:禁止写出原文未明确指出的情绪(禁止"这引出了…的珍视""体现了…的心态"等阅读理解句式);禁止氛围总结("气氛变得…")。
 ★ 严禁剧情续写:叙述必须严格止步于该楼正文的最后一个明文动作/对话,禁止补充正文未写出的后续动作/回应/离场,即便逻辑上"显然会发生"。截断靠"不写"、不靠"声明":以最后一个具体动作/对话自然收尾,不得用"原文/材料/本楼/本段/段号/摘要"等指代材料的词,也不得以"止于…""到此为止""尚未…""谁还没回应"之类交代材料边界或未发生内容的句子收尾。
 ★ 了结必写:本楼若有事件使先前提出的要求/意图/义务/威胁/悬念**被作废、取消、化解或了结**,summary 必须显式写出这个**结果**("……故此事作废/无需再去/已化解"),不能只叙述冲突过程而漏掉「所以不用做了」这一结论——漏掉它,后续压缩与续写都会误以为此事仍悬而未决。
-★ 纯叙述句,不要标题、列表、加粗等任何 markdown 标记。对白用双引号“”包裹。
+★ 纯叙述句,不要标题、列表、加粗等任何 markdown 标记。
 ★ 禁用"了"字,表达相同意思优先最省字叙述,可用文言文压缩。
 
 ${RULE_RELATION_MOMENTUM}
@@ -529,8 +540,24 @@ ${RULE_SUMMARY_WRITE}
 - 除上述必填要求及其它明确要求保留的字段外，状态更新字段仅在确有新增、变化或清空依据时输出；无变化可省略。该省略规则不适用于本次要求返回的 customTables。
 - 字符串值里正文若含英文双引号 "(如英文对白 He said "hi"),必须转义为 \\" ,否则会破坏 JSON;单引号 ' 无需转义;中文引号「」『』直接用即可。`;
 
-/** 设置页仍提供完整可编辑模板;发送时内置规范与材料分别展开,不解析正文中的标题。 */
-export const SUMMARY_PROMPT = `${SUMMARY_RULES}\n\n${SUMMARY_INPUT}\n\n${SUMMARY_OUTPUT_PROTOCOL}`;
+// 只移除由系统另发的完整原段。先处理模板再填宏，正文和历史即使包含相同文本也不受影响。
+function editableSummaryTemplate(template: string): string {
+  let text = '\n' + template.replaceAll('\r\n', '\n') + '\n';
+  for (const block of [RULE_PROTAGONIST, RULE_SCENE_FOCUS, RULE_LIFE_DETAILS, RULE_ABSOLUTE_TIME_LANGUAGE,
+    SUMMARY_OUTPUT_PROTOCOL, LEGACY_SUMMARY_OUTPUT_PROTOCOL]) {
+    text = text.replaceAll(`\n${block}\n`, '\n');
+  }
+  return text.replaceAll('{{lifedetails_rule}}', '')
+    .replace(`\n${SUMMARY_GOAL},字数 {{summary_words}} 字。\n`, `\n${SUMMARY_GOAL}。\n`)
+    .replace('无绝对锚点时遵循下方绑定故事与事件的降级规则。', '无绝对锚点时遵循绑定故事与事件的降级规则。')
+    .replace('④ 伏笔/悬念(若有)。★ 持续事实与背景参照:', '④ 伏笔/悬念(若有)。\n★ 持续事实与背景参照:')
+    .replace('\n★ 纯叙述句,不要标题、列表、加粗等任何 markdown 标记。对白用双引号“”包裹。\n',
+      '\n★ 纯叙述句,不要标题、列表、加粗等任何 markdown 标记。\n')
+    .trim();
+}
+
+/** 设置页只展示可编辑部分。未修改的内置模板仍按规则、材料分开发送。 */
+export const SUMMARY_PROMPT = editableSummaryTemplate(`${SUMMARY_RULES}\n\n${SUMMARY_INPUT}`).replace(/\n{3,}/g, '\n\n');
 
 /**
  * 批量摘要提示词:一次请求覆盖连续 K 个 AI 楼,输出 floors 数组(每元素对应一楼)。
@@ -756,7 +783,7 @@ const HIGH_SUMMARY_CHECKLIST = `【高层总结完成前核查】
 ${RESUMMARY_OUTPUT_PROTOCOL}`;
 
 // 旧模板可能只保留了部分协议，或使用 Windows 换行。仅处理宏展开前的模板，不改存档或剧情材料。
-const legacyOutputLines = new Set(SUMMARY_OUTPUT_PROTOCOL.split('\n'));
+const legacyOutputLines = new Set(LEGACY_SUMMARY_OUTPUT_PROTOCOL.split('\n'));
 const prefillCue = /<\/?think(?:ing)?[ \t]*>|预填充|\bprefill\b/i;
 function resummaryTemplate(template: string): string {
   if (!template) return '';
@@ -1090,7 +1117,7 @@ interface VerbosityProfile {
 }
 const VERBOSITY_PROFILES: Record<Verbosity, VerbosityProfile> = {
   detailed: {
-    summaryWords: '400-600',
+    summaryWords: '400-900',
     resummaryWords: '800-1000',
     resummary2MinRatio: 0.4,
     resummary2MaxRatio: 0.5,
@@ -1163,9 +1190,12 @@ const LIFE_DETAILS_PROTOCOL_SUPPLEMENT = `【柏宝书生活小档案兼容协�
 
 ${RULE_LIFE_DETAILS}`;
 
-/** 内置规则与材料分别展开;自定义模板不猜测边界,只将兼容规范移到 system。 */
-export function buildSummaryPrompt(a: BuildArgs): { system: string; user: string } {
+/** 自定义模板留在 user，引用上方模板的兼容协议放到其后的 system 消息。 */
+export function buildSummaryPrompt(a: BuildArgs) {
   const custom = apiSettings.prompts.summary.trim();
+  const summaryWords = currentVerbosity().summaryWords;
+  const varsEnabled = hasVars(a);
+  const varsBlock = renderVarsState(a.varsState);
   const macros = {
     user: a.user || '主角',
     char: a.char || '角色',
@@ -1184,46 +1214,51 @@ export function buildSummaryPrompt(a: BuildArgs): { system: string; user: string
     lifedetails_field: LIFE_DETAILS_FIELD_TMPL,
     lifedetails_rule: `\n${RULE_LIFE_DETAILS}\n`,
     content: a.content,
+    summary_words: summaryWords,
     time_field: a.hasTimeTags ? TIME_FIELD_WITH_TAGS : TIME_FIELD_NO_TAGS,
     time_rule: a.hasTimeTags ? TIME_RULE_WITH_TAGS : TIME_RULE_NO_TAGS,
-    summary_words: currentVerbosity().summaryWords,
     // 自定义变量三处:未配置变量(空状态 + 空说明)时全为空串(零 token 开销,老用户行为不变)
-    vars_state_block: hasVars(a)
-      ? `- 自定义变量·当前状态(结算到此刻的 JSON,只读参考,严禁重复结算):\n${renderVarsState(a.varsState)}`
+    vars_state_block: varsEnabled
+      ? `- 自定义变量·当前状态(结算到此刻的 JSON,只读参考,严禁重复结算):\n${varsBlock}`
         + (a.varsMeaning.trim() ? `\n- 变量含义(各字段是什么):\n${a.varsMeaning.trim()}` : '')
         + (a.varsRule.trim() ? `\n- 变量变化规则(何时怎么改/可否新建):\n${a.varsRule.trim()}` : '')
       : '',
-    vars_field: hasVars(a) ? VARS_FIELD_TMPL : '',
-    vars_rule: hasVars(a) ? `\n${RULE_VARS}\n` : '',
+    vars_field: varsEnabled ? VARS_FIELD_TMPL : '',
+    vars_rule: varsEnabled ? `\n${RULE_VARS}\n` : '',
     // 供自定义模板单独取用的原始块
-    vars_block: renderVarsState(a.varsState),
+    vars_block: varsBlock,
     varlog_block: [a.varsMeaning.trim(), a.varsRule.trim()].filter(Boolean).join('\n\n') || '(无)',
   };
-  if (!custom || custom === SUMMARY_PROMPT.trim()) {
-    return { system: fill(SUMMARY_RULES, macros), user: fill(SUMMARY_INPUT, macros) };
+  if (!custom || custom === SUMMARY_PROMPT) {
+    return { system: fill(SUMMARY_RULES, macros), user: fill(SUMMARY_INPUT, macros), afterUser: '', summaryWords };
   }
-  const prompt = fill(custom, macros);
-  const supplements = [PROTAGONIST_PROTOCOL_SUPPLEMENT, RULE_ABSOLUTE_TIME_LANGUAGE, SCENE_FOCUS_PROTOCOL_SUPPLEMENT];
-  supplements.push(LIFE_DETAILS_PROTOCOL_SUPPLEMENT);
-  if (!custom.includes('【空间关系增量】')) supplements.push(MAP_RULE);
-  if (!prompt.includes('【物品关键词、持有人与历史起源】')) supplements.push(RULE_ITEM_FIELDS);
-  if (!prompt.includes('【内心好感与外在态度规则】')) supplements.push(RULE_NPC_AFFINITY);
-  // 关系线保留:自定义模板未带入时补上,保证慢热互动不在摘要/压缩里被删空(与内置模板同源)
-  if (!prompt.includes('【关系线保留】')) supplements.push(RULE_RELATION_MOMENTUM);
-  // 旧自定义模板可能带同名标题但仍要求无据造日期;不能仅凭标题跳过当前证据边界。
-  // 保留用户模板原文;只有已含当前完整协议时才去重,旧标题本身不构成豁免。
-  if (!a.hasTimeTags && !prompt.includes(RULE_SUMMARY_TIME_ANCHOR)) {
-    supplements.push(TIME_ANCHOR_PROTOCOL_SUPPLEMENT);
+  const template = editableSummaryTemplate(custom);
+  const prompt = fill(template, macros);
+  // 优先检查模板宏，避免在已展开的长前情中逐份搜索名册。兼容手写在模板里的完整清单。
+  const hasBlock = (key: 'items_block' | 'npcs_block' | 'lifedetails_block') =>
+    template.includes(`{{${key}}}`) || template.includes(macros[key].trim());
+  const supplements = [RULE_ABSOLUTE_TIME_LANGUAGE];
+  if (!template.includes('【空间关系增量】')) supplements.push(MAP_RULE);
+  if (!template.includes('【物品关键词、持有人与历史起源】')) supplements.push(RULE_ITEM_FIELDS);
+  if (!template.includes('【内心好感与外在态度规则】')) supplements.push(RULE_NPC_AFFINITY);
+  if (!template.includes('【关系线保留】')) supplements.push(RULE_RELATION_MOMENTUM);
+  const afterUser = [PROTAGONIST_PROTOCOL_SUPPLEMENT, SCENE_FOCUS_PROTOCOL_SUPPLEMENT, LIFE_DETAILS_PROTOCOL_SUPPLEMENT];
+  // {{time_rule}} 在缺标签时已展开完整协议。旧模板仅含同名标题时仍需补齐证据边界。
+  if (!a.hasTimeTags && !template.includes('{{time_rule}}') && !template.includes(RULE_SUMMARY_TIME_ANCHOR)) {
+    afterUser.push(TIME_ANCHOR_PROTOCOL_SUPPLEMENT);
   }
   return {
     system: fill(supplements.join('\n\n'), macros),
-    user: `${prompt}\n\n【主角当前档案(本轮之前,只读参考)】\n${macros.protagonist_block}`
-      + (custom.includes('{{scenes_block}}') || !a.scenes.length ? '' : `\n\n【已知地点】\n${macros.scenes_block}`)
-      + (prompt.includes(macros.items_block) ? '' : `\n\n【现有物品(只读参考)】\n${macros.items_block}`)
-      + (prompt.includes(macros.npcs_block) ? '' : `\n\n【已登场NPC(本轮之前,好感估计只作基线,不重复结算)】\n${macros.npcs_block}`)
-      + (prompt.includes(macros.lifedetails_block.trim()) ? '' : `\n\n${macros.lifedetails_block}`)
-      + (custom.includes('{{plans_block}}') ? '' : `\n\n【未了结的计划/悬念（本楼之前，编号用于更新和了结）】\n${macros.plans_block}`)
-      + (custom.includes('{{resolved_plans_block}}') ? '' : `\n\n【近期已了结的计划/悬念（只读，禁止重复新增）】\n${macros.resolved_plans_block}`),
+    afterUser: fill(afterUser.join('\n\n'), macros),
+    summaryWords,
+    user: prompt
+      + (template.includes('{{protagonist_block}}') ? '' : `\n\n【主角当前档案(本轮之前,只读参考)】\n${macros.protagonist_block}`)
+      + (template.includes('{{scenes_block}}') || !a.scenes.length ? '' : `\n\n【已知地点】\n${macros.scenes_block}`)
+      + (hasBlock('items_block') ? '' : `\n\n【现有物品(只读参考)】\n${macros.items_block}`)
+      + (hasBlock('npcs_block') ? '' : `\n\n【已登场NPC(本轮之前,好感估计只作基线,不重复结算)】\n${macros.npcs_block}`)
+      + (hasBlock('lifedetails_block') ? '' : `\n\n${macros.lifedetails_block}`)
+      + (template.includes('{{plans_block}}') ? '' : `\n\n【未了结的计划/悬念（本楼之前，编号用于更新和了结）】\n${macros.plans_block}`)
+      + (template.includes('{{resolved_plans_block}}') ? '' : `\n\n【近期已了结的计划/悬念（只读，禁止重复新增）】\n${macros.resolved_plans_block}`),
   };
 }
 
@@ -1265,7 +1300,8 @@ export interface BatchBuildArgs {
 }
 
 /** 构造批量摘要提示词。用户自定义模板(prompts.summary)不作用于批量——批量用内置 BATCH_SUMMARY_PROMPT。 */
-export function buildBatchSummaryPrompt(a: BatchBuildArgs): { system: string; user: string } {
+export function buildBatchSummaryPrompt(a: BatchBuildArgs) {
+  const summaryWords = currentVerbosity().summaryWords;
   const macros = {
     user: a.user || '主角',
     char: a.char || '角色',
@@ -1275,16 +1311,15 @@ export function buildBatchSummaryPrompt(a: BatchBuildArgs): { system: string; us
     content: a.content,
     floor_count: String(a.floorCount),
     scenes_block: fmtScenes(a.scenes ?? []),
-    summary_words: currentVerbosity().summaryWords,
   };
-  return { system: fill(BATCH_SUMMARY_RULES, macros), user: fill(BATCH_SUMMARY_INPUT, macros) };
+  return { system: fill(BATCH_SUMMARY_RULES, macros), user: fill(BATCH_SUMMARY_INPUT, macros), summaryWords };
 }
 
 /** 填充批量思考清单/预填里的 {{floor_count}} 宏。 */
-export function buildBatchThinking(floorCount: number): { checklist: string; prefill: string } {
+export function buildBatchThinking(floorCount: number, summaryWords = currentVerbosity().summaryWords): { checklist: string; prefill: string } {
   const n = String(floorCount);
   return {
-    checklist: fill(BATCH_THINKING_CHECKLIST, { floor_count: n }),
+    checklist: fill(BATCH_THINKING_CHECKLIST, { floor_count: n, summary_words: summaryWords }),
     prefill: fill(BATCH_THINKING_PREFILL, { floor_count: n }),
   };
 }
@@ -1486,8 +1521,8 @@ export const THINKING_PREFILL = `<thinking>
 1. 本楼定位:`;
 
 /** 与批量清单一样在发送前展开宏,不把占位符留给渠道处理。 */
-export function buildSummaryThinking(user: string): { checklist: string; prefill: string } {
-  return { checklist: fill(THINKING_CHECKLIST, { user: user || '主角' }), prefill: THINKING_PREFILL };
+export function buildSummaryThinking(user: string, summaryWords = currentVerbosity().summaryWords): { checklist: string; prefill: string } {
+  return { checklist: fill(THINKING_CHECKLIST, { user: user || '主角', summary_words: summaryWords }), prefill: THINKING_PREFILL };
 }
 
 /* ============ 向量召回:查询重写(Query Rewrite) ============ */

@@ -313,7 +313,7 @@ const PROMPT_METAS: PromptMeta[] = [
   {
     key: 'summary',
     label: '摘要提示词',
-    hint: '把单楼对话整理成结构化记忆(摘要正文 + 时间/地点/物品/计划)。',
+    hint: '把单楼对话整理成结构化记忆。系统会另行补充主角档案、局势卡、生活小档案、时间规则和输出协议。',
     builtin: SUMMARY_PROMPT,
     macros: SUMMARY_MACROS,
   },
@@ -1051,7 +1051,7 @@ function exportPublicApiDocument() {
           <span class="bbs-field-label">字数档位</span>
           <BbsSelect v-model="apiSettings.verbosity" :options="VERBOSITY_OPTIONS" class="bbs-select-narrow" aria-label="字数档位" />
         </div>
-        <p class="bbs-field-hint">详细档每楼摘要 400–600 字，L1 总结 800–1,000 字。精简档每楼摘要 80–150 字，L1 总结 150–300 字。更高层总结合并时按输入长度计算。自定义模板使用字数宏时也会跟随档位。</p>
+        <p class="bbs-field-hint">详细档每楼摘要 400–900 字，L1 总结 800–1,000 字。精简档每楼摘要 80–150 字，L1 总结 150–300 字。更高层总结合并时按输入长度计算。自定义模板使用字数宏时也会跟随档位。</p>
         <label class="bbs-num-row">
           <span class="bbs-field-label">保留最近 AI 消息数</span>
           <input v-model.number="apiSettings.keepRecent" class="bbs-input bbs-num" type="number" min="0" />
