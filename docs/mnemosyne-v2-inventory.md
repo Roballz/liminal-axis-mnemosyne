@@ -1,0 +1,436 @@
+# Mnemosyne v2 · 日用功能盘点与取舍建议
+
+2026-12-20 · 讨论版。日用基线 [v1.4.92 · 1b46d7e](https://github.com/Roballz/liminal-axis-mnemosyne/tree/1b46d7eb972d9874ba8029b60c6c131c5189c76d)（`work/daily-memory-mvp-baibai`）。本表以该提交的代码为准，不用旧说明推断当前行为。文中的数值为代码常量或出厂默认值，不能代表个人设置。
+
+**先读[首版设计共识](mnemosyne-v2-design.md)。** 已确定世界地图双入口、生活小档案集中管理及个人视图、摘要三视图沿用既有压缩。下表其余取舍均待讨论。没有删除日用功能，也没有读取私人档案或调用模型。
+
+## 用这份清单做决定
+
+- **保留**表示保留使用效果和关键约束。符合新边界且有回归用例的实现可以复用。**重做**表示需求有价值，界面、写入方式或调用路径需要重建。
+- **合并**表示共用入口或实现，仍保留各自的数据语义、权限和作用范围。**删除**只指独立版不再提供相应的运行路径，旧数据、迁移读取和必要回归样本另行处理。标记「待问」的项目先保留可恢复路径。
+- 讨论时可以直接用编号，例如「B04 保留，B06 想改显示方式」。每节列明主要依赖、来源和一个最值得先回答的问题。源码链接固定到日用提交，避免误读重构分支上较早的实现。
+
+## 先看影响最大的几项
+
+| 优先讨论 | 为什么会影响其他模块 |
+| --- | --- |
+| 聊天楼层怎样改一条记忆 | 改当时的记录、改当前资料、撤销本楼操作的影响范围不同。先定这一点，人物、物品、生活档案和表格才能共用编辑体验。 |
+| 哪些事实随楼层回退 | 现有聊天旁注、逐楼变动、本机档案、表格快照各有职责。若直接删除旧字段，回退、来源审核和分支会同时受影响。 |
+| 哪些功能值得独立存在 | 优先问变量、局势卡、好感估计、带数据新聊、外部宏是否还在用。隐藏一个入口和彻底停止记录需要分开决定。 |
+| 独立插件怎样脱离柏宝书 | 当前向量存储仍能实际走柏宝库，旧设置与聊天数据也有兼容读取。建议先证明本机路线可重建，再移除在线依赖。 |
+| 长档卡顿先查哪里 | 分组全量挂载、逐楼监听、状态重放、归档刷新和向量评分都值得测。已有的按需展开、分批展示、去重和后台任务应留下。 |
+
+共 **18 个模块、152 条讨论项**。按建议动作计，保留 88 条、重做 30 条、合并 28 条、删除 6 条。其中包含新视图的缺口和跨模块操作，条数不等于互相独立的已上线功能数。
+
+| 模块 | 条数 | 模块 | 条数 |
+| --- | ---: | --- | ---: |
+| [A 全局界面与宿主入口](#a-全局界面与宿主入口) | 7 | [B 聊天楼层与逐项审核](#b-聊天楼层与逐项审核) | 10 |
+| [C 摘要、合并与浏览](#c-摘要合并与浏览) | 11 | [D 模型输入、格式与返回审核](#d-模型输入格式与返回审核) | 9 |
+| [E 人物名册与生活小档案](#e-人物名册与生活小档案) | 9 | [F 地点目录、空间关系与地图](#f-地点目录空间关系与地图) | 8 |
+| [G 物品](#g-物品) | 5 | [H 局势、计划、悬念与伏笔](#h-局势计划悬念与伏笔) | 4 |
+| [I 事件链与事件概要](#i-事件链与事件概要) | 11 | [J 自定义表格与批量补表](#j-自定义表格与批量补表) | 9 |
+| [K 变量与结构化状态](#k-变量与结构化状态) | 4 | [L 额外知识库](#l-额外知识库) | 5 |
+| [M 索引、召回、重排与详情](#m-索引召回重排与详情) | 17 | [N 前情、状态与正文生成保护](#n-前情状态与正文生成保护) | 7 |
+| [O 本机档案、分支和原文修订](#o-本机档案分支和原文修订) | 12 | [P 备份、恢复与空间维护](#p-备份恢复与空间维护) | 9 |
+| [Q 模型通道、设置与更新](#q-模型通道设置与更新) | 8 | [R 外部读取、迁移与发布边界](#r-外部读取迁移与发布边界) | 7 |
+
+[基线对照、旧代码候选、参数和性能复核](#核查与迁移注意事项)
+
+## A 全局界面与宿主入口
+
+来源以柏宝书界面为主，后续增加独立品牌、备份提示和新页面。依赖 TT 或 ST 的扩展入口、消息 DOM 和本机偏好。
+
+| 编号 | 日用现状 | v2 建议与理由 |
+| --- | --- | --- |
+| A01 | 扩展菜单、可选顶栏和输入框上方快捷按钮，宿主重建时补挂 | **合并**　共用打开与返回逻辑，保留入口开关，避免反复插按钮。 |
+| A02 | 可拖动悬浮球，自定义图片、形状、大小和透明度 | **重做**　保留单手操作，接入已定的地图直达和常用工具，隐藏球后仍能进插件。 |
+| A03 | 摘要、物品、场景、角色、变量、档案、事件、表格、设置九个一级入口 | **重做**　用首版导航草案试排，常用功能可直达。世界恢复上次页签。 |
+| A04 | 导航上下位置、窄屏再点当前页关闭、窗口拖动和上次页面 | **保留**　保留偏好、关闭防误触和页面位置，明确先退详情还是关整窗。 |
+| A05 | 日间、夜间、粉彩、木白、跟随 ST，楼层样式与主窗联动 | **重做**　先统一明暗、字号和对比度，旧色系作为可选主题。待问哪些常用。 |
+| A06 | 样式隔离、键盘方向键保护、自增输入框、图标回退、弹窗选择器 | **合并**　做成手机共用控件，长文能全屏，搜索下拉定位已选项。 |
+| A07 | 显示内部编号、备份状态、更新提示与顶部通知 | **合并**　平时只显示异常和进度，排查时可复制稳定编号与原因。 |
+
+**先讨论**　每天从聊天直接打开哪几个操作？用它们决定首屏和快捷位。
+
+源码与用例　[index.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/index.ts) · [App.vue](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/App.vue) · [registry.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/pages/registry.ts) · [FloatingOrb.vue](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/components/FloatingOrb.vue) · [ui.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/state/ui.ts) · [quickReply.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/quickReply.ts) · [ui-performance.test.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/pages/ui-performance.test.ts)
+
+## B 聊天楼层与逐项审核
+
+楼层卡和逐楼变动来自旧框架，事件、来源恢复、标签和生活记录已扩展。依赖消息身份、当前 swipe、L0、变动记录和档案校验。建议第一个讨论。
+
+| 编号 | 日用现状 | v2 建议与理由 |
+| --- | --- | --- |
+| B01 | 按设置在 AI 楼层挂摘要，卡头显示时间、预览和处理状态，抽屉按需创建 | **重做**　保留轻量卡头和懒加载。增加本楼新增、修改、移除、待确认数量，展开后按类型看差异。 |
+| B02 | 逐楼手动摘要、重生成、删除，显示忙碌状态 | **保留**　列出受影响的上层总结与关联，不让失败的重生成先抹掉旧结果。 |
+| B03 | 番外标记可撤销，排除该楼记忆处理 | **保留**　与自动隐藏、未审核、删除分开标注。隐藏的旧楼仍可能参与历史与召回。 |
+| B04 | 就地改摘要正文、时间、地点及部分人物、主角、物品、场景、计划和变量变动 | **重做**　按字段声明能改、能撤销或只读。清晰标明「纠正这一楼」与「修改当前资料」。 |
+| B05 | 在场、提及、概念、伏笔四组标签可增改删，区分未标注与空列表 | **保留**　v1.4.92 已接入楼层。保留去重、旧值核对和独立保存，供将来补填判断。 |
+| B06 | 生活小档案按本楼新增、更新、沉降、移除呈现，可改或撤销单项 | **保留**　保留稳定编号与写入时依据。撤销本次移除不可误删人物当前记录。 |
+| B07 | 楼层查看关联事件，查链、选链、新建并关联或移除，支持从聊天多选 | **合并**　同一成员编辑器也给摘要页和事件页用。区分移出链与删除链。 |
+| B08 | 楼层摘要待重新归档、核对原文及确认入口 | **合并**　共用档案审核动作，显示当前阻塞原因和能恢复的范围。 |
+| B09 | 表格实际写入、字段前后差异等尚未形成统一的逐楼审核区 | **重做**　已定补齐方向。按楼取本次变更和状态，不能用今天的表值反推历史，也不能把待确认写成已保存。 |
+| B10 | 聊天重绘、换楼、切换 swipe、切聊天时重新挂载或更新卡片 | **保留**　复用批量调度、共享样式和版本校验。切换后旧草稿需重新核对，勿重刷全部楼层。 |
+
+**先讨论**　楼层展开时，优先看到摘要全文、异常待确认项，还是先看这轮的字段差异？
+
+源码与用例　[floorPanel.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/floorPanel.ts) · [FloorPanel.vue](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/components/FloorPanel.vue) · [floorMetadata.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/components/floorMetadata.ts) · [FloorEventAction.vue](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/components/FloorEventAction.vue) · [UnarchivedSummaryAction.vue](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/components/UnarchivedSummaryAction.vue) · [apply.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/apply.ts) · [FloorPanel.performance.test.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/components/FloorPanel.performance.test.ts)
+
+## C 摘要、合并与浏览
+
+柏宝书的摘要树和生成引擎已接入独立档案、来源验证和连续合并规则。已定保留压缩语义，首版只重做浏览与交互。
+
+| 编号 | 日用现状 | v2 建议与理由 |
+| --- | --- | --- |
+| C01 | 自动摘要、手动单楼、开场白建时间锚、发送或重新生成前处理已稳定的上一楼 | **保留**　按消息角色和最终版本选择目标。不能把正在改写的末楼先摘进去。 |
+| C02 | 未摘楼层清单与分页，发现积压时等待、补洞或暂停正文并提示 | **保留**　标明缺口楼号和快捷处理，避免把系统提示楼再当正文。 |
+| C03 | 按每批字数与楼数拆批，失败重试、回退逐楼、单楼失败停在原处、进度与停止 | **保留**　停止后不提交迟到结果，成功计数按完成楼层走，保留失败返回供修复。 |
+| C04 | 自动 L0→L1、二次及更高层总结，不同阈值、保留近期叶子、连续同层窗口和逐层检查 | **保留**　已定。沿用已有窗口与用户配置，禁止跨散点凑数，日期不改变压缩资格。 |
+| C05 | 立即检查阈值、长按多选、全选根节点、连续手选合并、旧来源核对 | **保留**　分清手选和自动阈值。手选可跨层，给出覆盖区间及最高所选层再加一的结果。 |
+| C06 | 摘要树逐级展开、字数角标、首尾预览、搜索正文或时间、按楼号查找和高亮 | **重做**　已定时间线、层级、列表共用记录。日期未知、跨日及单日一百多条仍可按楼定位。 |
+| C07 | 单条编辑、删除、批量删除所选及后代，旧总结来源确认与单层重生成 | **保留**　操作前区分删总结、删整棵子树和仅解除关联，展示恢复原文的影响。 |
+| C08 | 粘贴旧总结，手填覆盖截止楼层，作为独立历史节点参与窗口计算 | **保留**　明确标为导入材料，保留覆盖和解除覆盖，不能补造逐楼依据。 |
+| C09 | 按近期 AI 条数保留原文，旧楼自动隐藏或恢复，用户消息及特殊楼有各自规则 | **保留**　窗口、已摘要覆盖和注入去重要一起回归。只恢复插件自己改变的隐藏状态。 |
+| C10 | 摘要与其他注入的本地 token 估算、已显示数量、加载更多 | **合并**　合入注入预览和列表统计，标出估算口径，避免滚动时重复拼装提示词。 |
+| C11 | 逐条和批量标为公开，填写理由，影响人物相关筛选 | **保留**　说明这里的公开是剧情可知范围，保留原因，不等于外部分享或取消分支限制。 |
+
+**先讨论**　时间线、层级、列表哪一个适合默认进入？生成窗口按现状保留，不在这一轮重新定阈值。
+
+源码与用例　[summary/index.vue](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/pages/summary/index.vue) · [SummaryNode.vue](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/pages/summary/SummaryNode.vue) · [SummaryTags.vue](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/pages/summary/SummaryTags.vue) · [engine.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/engine.ts) · [auto-resummary.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/auto-resummary.ts) · [select.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/select.ts) · [auto-resummary.test.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/auto-resummary.test.ts)
+
+## D 模型输入、格式与返回审核
+
+旧提示词和清洗链被多次扩展。依赖本楼之前的状态、角色卡、世界书、事件目录、表格和模型通道。
+
+| 编号 | 日用现状 | v2 建议与理由 |
+| --- | --- | --- |
+| D01 | 单楼、批量、合并各有材料和输出协议。可选详尽程度、自定义模板、宏插入、恢复默认 | **保留**　保留模板文本及变量，区分自定义内容与固定协议，增加最终组装预览和重复段检查。 |
+| D02 | 读取角色卡、玩家设定、激活世界书，支持整本排除、条目名包含或正则排除、可选模板渲染 | **保留**　展示实际入选来源和排除原因。相同请求内共享读取，历史任务按截止位置取材。 |
+| D03 | 摘要读取前情、近期正文、上楼衔接、人物状态、计划、事件目录及可用表格 | **重做**　每块明确只供参考还是本轮需处理，避免将区间外剧情重写进高层总结。 |
+| D04 | 内置清洗、附加剔除标签、自定义正文起止边界、图片块与程序旁注过滤 | **合并**　统一生成、索引、重排与预览的清洗实现，保留各任务差异和整楼原文。旧标签兼容可单独保留。 |
+| D05 | 时间提示、起止锚点读取、模型补缺、相对时间与年龄推算、隐藏标签正则 | **重做**　区分裁剪和解析。提示已提及 globalTime 与 endTime，直接解析仍读取 bbs_start 与 bbs_end。两套格式应分别验证，丢失日期不猜测。 |
+| D06 | 自定义破限提示、L1 以上是否附加、Query 独立开关，单楼与批量仍有预填充配置 | **重做**　按任务展示真正发送的段落。待问是否停用旧预填充，保留个人模板但不强制继承旧默认值。 |
+| D07 | 多段输出中提取完整 JSON、过滤尾部杂文、校验批次数量与结构、错误重试 | **保留**　保留旧格式兼容用例，区分接口空回、提取失败、字段无效、来源变化和写入失败。 |
+| D08 | 查看多次请求返回、待应用 JSON、恢复 AI 原文、编辑后再提交、成功只读 | **合并**　与事件和补表共用返回审阅界面，各任务保留独立校验与提交，防止重复应用。 |
+| D09 | 成功后预览主要用于总结，L0 直接保存。确认上层后继续检查下一层 | **保留**　明确每种任务的生效范围。预览中切聊天或来源变化须阻止误写。 |
+
+**先讨论**　哪些生成内容要自动接受，哪些只在有问题时弹窗，哪些必须先预览？
+
+源码与用例　[prompts.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/prompts.ts) · [timeTag.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/timeTag.ts) · [json.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/json.ts) · [summary-response.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/summary-response.ts) · [SummaryResponsePanel.vue](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/components/SummaryResponsePanel.vue) · [JsonResponseReview.vue](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/components/JsonResponseReview.vue) · [prompts.test.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/prompts.test.ts) · [settings/index.vue](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/pages/settings/index.vue)
+
+## E 人物名册与生活小档案
+
+人物状态、好感和生活档案来自旧版，主名识别、别名、逐楼修订及筛选已扩展。依赖地点、时间、摘要标签和当前分支的状态重放。
+
+| 编号 | 日用现状 | v2 建议与理由 |
+| --- | --- | --- |
+| E01 | 主角资料，性别、年龄、身份、外貌、着装和身体状态，手动改档 | **保留**　区分稳定设定与当前变化，保留年龄记录时间和推算口径。 |
+| E02 | NPC 登记、编辑、删除，身份、性格、关系、所在、穿着和状态 | **重做**　已定紧凑名册加详情方向。支持按名称、别名和分组检索，详情反查物品、生活和剧情。 |
+| E03 | 主要角色、随行、在场、同区域、不在场、所在不明 | **保留**　重要程度、跟随行为和空间位置分别记录。场景、名册、地图与注入复用一套位置判定。 |
+| E04 | 主名与别名，卡头最多展示两个别名。单字名有专门识别规则 | **保留**　检索展开别名，结构化标签保持主名。保留单字标记和同名消歧，不把每个单字都认作人名。 |
+| E05 | 人际关系文字、内心好感与外在态度估计、独立好感注入开关 | **合并**　人物详情分区展示，标清推测与事实。待问好感数值是否继续让模型维护。 |
+| E06 | 生活档案新增、编辑、删除、改归属、主题、关键词、时效日期、层级 | **保留**　统一来源、状态和所属人物，保留无明确归属的旧记录。关联人物改名时不能丢历史。 |
+| E07 | 当前为可整体折叠的生活档案区，已有人物筛选、计数和加载更多 | **重做**　已定名册与全员管理双页签。人物详情只预览，进同一页自动筛选。增加组合搜索、排序、批量操作及来源回看。 |
+| E08 | 生活档案按置顶、时效、沉降选择。当前置顶最多 5 条，单轮最多 6 条，过期不删除 | **保留**　时效条按日期和词匹配，沉降条仍可被唤起。列表统计、置顶上限、实际注入条数分开。 |
+| E09 | 人物与生活记录手动修改常依赖已有摘要，操作写入最新叶子 | **重做**　待问能否开局先建档。建议区分初始设定、剧情变化和人工修正，禁止伪造来源楼层。 |
+
+**先讨论**　先确定哪些人物字段值得长期追踪，哪些只在详情偶尔看，哪些可以停填。
+
+源码与用例　[npcs/index.vue](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/pages/npcs/index.vue) · [npcRelations.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/npcRelations.ts) · [lifeDetails.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/lifeDetails.ts) · [select.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/select.ts) · [contextTags.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/contextTags.ts) · [local-signals.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/vector/local-signals.ts) · [npc-presence-performance.test.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/npc-presence-performance.test.ts)
+
+## F 地点目录、空间关系与地图
+
+地点树来自旧版，空间关系、路径匹配和注入现已扩展。日用版有目录和文本地图，已定的交互画布属于 v2 新界面。
+
+| 编号 | 日用现状 | v2 建议与理由 |
+| --- | --- | --- |
+| F01 | 地点层级树、展开收起、当前位置与祖先路径、描述、增改删及移动上级 | **保留**　保留删除子树范围提示，改名和改上级时复核人物、物品及关系引用。 |
+| F02 | 可搜索地点选择器，展开对焦当前上级，区域内方位含中央 | **合并**　人物所在、物品存放、关系目标和地图跳转共用路径选择器，保留完整路径消歧。 |
+| F03 | 仅方位、相邻、连通、相邻且连通，单边编辑两端共享，含通路说明、条件、双向或单向、封闭、秘密与隐蔽 | **保留**　保存真实关系与方向。画布和文本共用事实，未知方位不推断，不能把相邻当成可通行。 |
+| F04 | 以当前路径、同区和相关地点组织文本地图，合并同方位，通路与条件附对应关系，远处为已知地点树 | **保留**　保留近期提及展开、重名消歧和区域去重，文本与画布分别按需生成。 |
+| F05 | 区域总览开关、手填或从已存地图生成草稿、比较注入长度、保留冲突总览原稿 | **保留**　进入范围后以总览替代对应树段。未确认原稿只供找回，不自动注入。 |
+| F06 | 地点卡上列出寄存物品。人物按场景分类，存放位置可用唯一的连续路径后缀匹配 | **合并**　建立按地点查人物与物品的公共查询。歧义或断层标为待定位，不吸附到相似地点。 |
+| F07 | 「前往」确认后将到达状态草稿追加到输入框，未发送也不提前改记忆 | **保留**　地图复用为显式动作。点击地点、查看邻居和自由浏览绝不触发移动。 |
+| F08 | 日用版尚无整合地点、人物、物品的交互画布 | **重做**　已定世界与聊天共用地图，跟随或自由浏览、缩放分层、图层和底部详情。只算当前范围，离开时停止布局。 |
+
+**先讨论**　默认地图先显示哪个范围，人物、物品和特殊通路哪些常开？地图本身已定。
+
+源码与用例　[scenes/index.vue](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/pages/scenes/index.vue) · [SceneEditor.vue](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/pages/scenes/SceneEditor.vue) · [ScenePicker.vue](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/pages/scenes/ScenePicker.vue) · [mapLocation.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/mapLocation.ts) · [sceneMap.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/sceneMap.ts) · [sceneContext.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/sceneContext.ts) · [sceneMap.test.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/sceneMap.test.ts)
+
+## G 物品
+
+物品页和基础规则仍与柏宝书基线路径同版，地点和楼层写入已有扩展。依赖人物归属、地点、上下文关键词和来源楼。
+
+| 编号 | 日用现状 | v2 建议与理由 |
+| --- | --- | --- |
+| G01 | 物品新增、改名、修改数量、消耗与移除，描述、关键词、历史起源与增量经历 | **保留**　数量留空与零分开。经历可查来源，避免改一次物品就覆盖整段历史。 |
+| G02 | 持有人、随身携带与指定存放地点 | **合并**　与人物和地点详情双向互查，区分谁拥有、谁携带、放在哪里，保留原文本以便纠错。 |
+| G03 | 重要、次要、隐藏分组，修改立即生效，手动刷新才重新分组 | **重做**　搜索与组合筛选取代长卡，保留编辑时不跳位、完成后再归组的体验。 |
+| G04 | 常驻完整设定和隐藏互斥，关键词命中可展开，普通物品按位置和可达性决定详略 | **保留**　明确「隐藏物品」仍可按关键词注入，与表格隐藏行的语义分开。 |
+| G05 | 物品净变动写正文旁注，可解析受管记录，随楼修订与回放 | **重做**　保留模型看到近期变化和核对差异的效果。先验证独立存储加渲染能否等价，再停写旧旁注，旧档继续能读。 |
+
+**先讨论**　主要按物品名、持有人、地点还是注入模式找东西？据此确定默认排序与筛选。
+
+源码与用例　[items/index.vue](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/pages/items/index.vue) · [groups.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/pages/items/groups.ts) · [items.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/items.ts) · [apply.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/apply.ts) · [timeTag.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/timeTag.ts) · [items.test.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/items.test.ts)
+
+## H 局势、计划、悬念与伏笔
+
+旧版局势与计划在摘要页顶部，后续又有召回标签和事件链。三种资料用途不同，建议共享剧情入口。
+
+| 编号 | 日用现状 | v2 建议与理由 |
+| --- | --- | --- |
+| H01 | 眼下局势卡，局面、在场、焦点、张力、即将发生事项，自动更新、手写、清空及注入开关 | **合并**　归入当前场景。待问是否仍需模型写这张短期卡片，减少与人物位置、摘要重复。 |
+| H02 | 计划、悬念分栏折叠和计数，手动增改删，创建及目标时间、当前进展、仍待解决 | **合并**　剧情页按类型过滤，保留独立字段和稳定编号。可从摘要或事件跳到对应事项。 |
+| H03 | 模型更新、解决、重开等变动，近期已完成计划的引用数量和最近单楼写入说明 | **保留**　保留关闭原因和来源，区分解决与人工删除，运行详情展示未落库原因。 |
+| H04 | 摘要的伏笔标签用于检索，计划或悬念描述持续状态，事件链串联多楼 | **保留**　共用关联入口，不将相同词自动并为同一件事。后续阶段、大事件另议。 |
+
+**先讨论**　局势卡、计划、悬念和伏笔标签中，哪些需要单独维护和注入？
+
+源码与用例　[summary/index.vue](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/pages/summary/index.vue) · [plan-write.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/plan-write.ts) · [limits.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/limits.ts) · [apply.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/apply.ts) · [inject.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/inject.ts) · [types.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/types.ts)
+
+## I 事件链与事件概要
+
+主要为 Mnemosyne 新增。依赖有效 L0、事件成员、分支截止、摘要通道、归档状态和召回预算。
+
+| 编号 | 日用现状 | v2 建议与理由 |
+| --- | --- | --- |
+| I01 | 按名称查看、分页或加载更多，展开详情，手动新建、改标题、状态、关键词、删除 | **重做**　保留行为，改成紧凑目录和链内时间线。删除前说明会清除哪些关联与进展，正文和摘要保留。 |
+| I02 | 进行中、暂搁、已结束；另有归档、取消归档。归档链仍可参与召回 | **保留**　分开表示剧情状态、列表收纳和可召回性。选链时保留未完结与已结束过滤。 |
+| I03 | 从楼层、摘要标签、编辑后审核和事件页加入或移出，按范围和关键词跨页多选 | **合并**　共用成员操作，保留一楼多链、批量只添加、手动排除和无效摘要检查。 |
+| I04 | 新摘要可用已有目录的 eventIds 自动关联，归档核验后同步成员 | **保留**　与创建新链、重写概要分开。不得覆盖人工移出或重复入链，显示自动加入原因。 |
+| I05 | 概要、最新进展、进展来源与时间、追加史、成员摘要，移除来源联动进展 | **保留**　详情按需展开，标明失效来源、旧概要、可保留或需重写的部分。 |
+| I06 | 手写、保存并确认、AI 更新、按要求重写、批量更新、审阅返回、找回旧稿及备份提取 | **合并**　集中到概要操作区。保留更新和全量重写的差异，模型调用前列出范围和批次。 |
+| I07 | 自动更新开关和间隔，摘要、正文或二者材料，分批预算、覆盖回执、旧链手动接入 | **保留**　默认概要 1,000 字、每批估算 80,000 token。区分材料预算和输出上限，停止后不提交迟到结果。 |
+| I08 | 自动任务等待归档与摘要结束，切聊天失效，任务自身发布避免再次触发 | **保留**　共用任务状态、取消和去重，进度更新不得整页重载。 |
+| I09 | 分支继承可用成员，父链重新继承有预览、来源及已有修改检查 | **保留**　保留截止点、被阻塞成员和子档人工修改保护。不要直接复制父档最新概要。 |
+| I10 | 常驻事件信息与召回后事件补充，链数、概要节选、总字符及额外进展可配置 | **保留**　分别显示占用和来源，去重并列明额外进展是否超出主召回条数。 |
+| I11 | 旧事件批处理、按楼生成事件的若干导出仍在源码中，与当前成员及概要流程并存 | **删除**　仅淘汰确认无运行调用的旧入口，保留回执读取、找回概要和人工建链。详见文末候选清单。 |
+
+**先讨论**　新链是否始终手建，已有链自动关联是否需要可选审核？阶段与大事件后续单独讨论。
+
+源码与用例　[events/index.vue](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/pages/events/index.vue) · [EventMembershipDialog.vue](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/components/EventMembershipDialog.vue) · [event-memberships.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/mnemosyne/event-memberships.ts) · [manual-events.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/mnemosyne/manual-events.ts) · [jobs.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/mnemosyne/jobs.ts) · [event-settings.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/mnemosyne/event-settings.ts) · [event-resync.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/mnemosyne/event-resync.ts) · [event-overview-batches.test.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/mnemosyne/event-overview-batches.test.ts)
+
+## J 自定义表格与批量补表
+
+Mnemosyne 新增。依赖表定义、主键、当前分支、正文来源、表格历史和模型通道。应保留数据约束，重做手机交互。
+
+| 编号 | 日用现状 | v2 建议与理由 |
+| --- | --- | --- |
+| J01 | 建表、改名、表说明、随摘要填写开关、长按或菜单管理、删除 | **重做**　表目录突出条数、最近写入和待处理。删除与隐藏分开，常用按钮不只靠长按。 |
+| J02 | 设计字段和顺序，名称、介绍、填写提示、文本数值布尔类型，覆写、追加、锁定 | **保留**　首列唯一必填、不可追加、有行后限制移动或删除；已有字段换类型需显式迁移。 |
+| J03 | 首字段列表、搜索、分页、整行详情、长文本编辑、新增、删除、多选和批量隐藏或显示 | **重做**　手机默认摘要行加详情，大屏可表格展示。待问是否自选预览列，避免长字段挤错位。 |
+| J04 | 包含最新有效 AI 楼的摘要任务同请求填表，纯历史补摘和高层压缩不推进当前表 | **保留**　只发送授权表及有效可见行，按准确列名和行身份校验，主键相同更新原行。随摘表格提示默认限 96,000 字符。 |
+| J05 | 独立批量补表，选表、共享楼号区间、上次确认与缺口、每批楼数、请求估算和停止 | **保留**　全批正文、表定义与可见行、指令合计上限 270,000 字符。超限暂停不静默截行，展示各部分用量。 |
+| J06 | 补表返回 JSON 可审阅修改，来源和表版本变化会触发冲突处理 | **合并**　与其他返回共用编辑器。保留当前版本或采用请求时整组表再写入，明确后者可能覆盖之后的人工修改。 |
+| J07 | 隐藏行不发模型，未注入待确认行可强制确认或编辑重填 | **保留**　逐行给出原因、来源与恢复入口。强制确认仅限选中内容，不能改变其他行的授权。 |
+| J08 | 分支和回退按表历史选择版本，缺少完整历史给出提示，保留旧基线和撤离版本 | **保留**　表结构、行、来源与当前档案一起回归。不能把分叉后的表内容投到早期。 |
+| J09 | 表变动有独立记录，楼层缺少统一字段差异视图 | **合并**　接入 B09，单行可跳回表格。跨多楼的批量写入要标范围，不能假定每楼各改一次。 |
+
+**先讨论**　表格默认展示哪几列？楼层审核需要精确到字段，还是先按行列出变更再展开？
+
+源码与用例　[tables/index.vue](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/pages/tables/index.vue) · [TableBackfillAction.vue](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/components/TableBackfillAction.vue) · [tables.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/mnemosyne/tables.ts) · [summary-tables.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/mnemosyne/summary-tables.ts) · [table-backfill.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/mnemosyne/table-backfill.ts) · [table-history.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/mnemosyne/table-history.ts) · [table-primary-key.test.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/mnemosyne/table-primary-key.test.ts) · [table-injection.test.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/mnemosyne/table-injection.test.ts)
+
+## K 变量与结构化状态
+
+柏宝书已有 JSON 变量体系。它支持嵌套结构、计算和脚本读取，不能直接用平面表格无损替代。
+
+| 编号 | 日用现状 | v2 建议与理由 |
+| --- | --- | --- |
+| K01 | 全局、角色、聊天三层初始模板合并，含义与变化规则分开，支持结构编辑器及源码 | **合并**　待问实际使用频率。若保留，收进资料库高级区，和表格共用编辑控件，保留三层作用域。 |
+| K02 | 当前变量 JSON、路径取值、赋值、增量、对象或数组成员操作，逐楼写入和回退 | **保留**　先保护旧档重放、类型、宏和外部读者，再决定新聊天是否默认启用。 |
+| K03 | 模板导入、导出、复制和分层合并，分享初始结构与说明 | **合并**　放在模板管理，预览同名覆盖与说明追加，避免把私有当前值当模板发出。 |
+| K04 | 含义给正文和摘要，变化规则给摘要，变量旁注供近期正文使用 | **重做**　和物品旁注共用来源与显示机制。若取消自动更新，保持旧变量读取，不静默更改模型可见范围。 |
+
+**先讨论**　还有角色卡、世界书或脚本依赖变量路径、增量或宏吗？这是决定变量去留的前提。
+
+源码与用例　[vars/index.vue](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/pages/vars/index.vue) · [JsonTreeEditor.vue](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/components/JsonTreeEditor.vue) · [apply.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/apply.ts) · [store.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/store.ts) · [query.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/public/query.ts) · [register.test.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/public/register.test.ts)
+
+## L 额外知识库
+
+日用版按角色管理文档和区块。依赖本机存储、向量模型及配置身份。它与当前聊天的摘要索引、世界书和核心包边界不同。
+
+| 编号 | 日用现状 | v2 建议与理由 |
+| --- | --- | --- |
+| L01 | TXT 或 MD 导入、文件编码、独占一行的分隔符、区块预览、确认向量化 | **保留**　明确展示发送给 Embedding 的区块与范围，避免把导入当纯本地操作。 |
+| L02 | 按角色刷新文件、启停、全文编辑、导出文本、删除，旧文件可由区块还原 | **重做**　从设置移到资料库，列表只读元数据。旧格式无法原样还原换行时提示。 |
+| L03 | 编辑先保存正文，再后台重建向量，显示进度、失败和重试，旧索引不能继续冒充新文档 | **保留**　保存后不阻塞导航，切换角色或再次编辑时旧任务不能覆盖新版本。 |
+| L04 | 与摘要检索并行，独立开关、块数、阈值和字符预算，使用 Query 向量及单独结果 | **保留**　清楚显示与向量总开关的依赖、每个命中来自哪个文件、哪些失败影响正文。 |
+| L05 | 手动复制旧柏宝书当前角色知识库及可复用索引，知识库文本另行备份 | **合并**　旧库复制收进一次性迁移工具，备份中心列出未随核心包带走的内容，避免恢复后误以为丢档。 |
+
+**先讨论**　知识库继续按角色共享，还是还需要按故事或分支控制可见性？
+
+源码与用例　[KnowledgePanel.vue](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/components/KnowledgePanel.vue) · [knowledge.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/vector/knowledge.ts) · [scope.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/vector/scope.ts) · [knowledgeRecall.test.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/vector/knowledgeRecall.test.ts) · [KnowledgePanel.test.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/components/KnowledgePanel.test.ts)
+
+## M 索引、召回、重排与详情
+
+向量链路沿用并改造了原框架，本地标签、图关联、分支过滤和诊断已有扩展。当前主检索对象是摘要，候选带正文供重排和注入。**正文能被展开，不等于已对全库原文做关键词检索。**
+
+| 编号 | 日用现状 | v2 建议与理由 |
+| --- | --- | --- |
+| M01 | 总开关、AI 楼数起召门槛、近期窗口排除、角色库及聊天范围、知识库独立判断 | **保留**　分开显示无需召回、条件不足和失败。当前角色向量库不支持群聊，不默认推断群聊范围。 |
+| M02 | 独立 Query 渠道，经宿主低层转发。组装历史摘要、近期正文、状态和本轮输入，输出意图、多问题、重点问题和按需人物事件 | **保留**　现有限制为最多 6 个问题，意图 360 字、每题 220 字。保留主名、单字和事件目录校验；无重点时不附加重点问题。 |
+| M03 | 多问题向量检索，按摘要取相关命中，排除窗口内、无效和旧种子等条目 | **保留**　重排正文必须来自当前分支有效来源。旧向量携带的同名楼号或正文副本不能决定身份。 |
+| M04 | 本地混合路用 MiniSearch、中文分词或二字回退、摘要正文、标签、人物别名、事件名和用户原句 | **保留**　保留与向量路互补的候选及命中理由。该路本地计分，当前整轮仍依赖改写等模型步骤。 |
+| M05 | 在场人物、相关事件权重和可选 PageRank 在本地混合阶段起作用 | **保留**　把开关、权重和默认值放在同一组。图关联只辅助本地排名，不另算一条独立召回。 |
+| M06 | 两路按名次做 RRF 融合去重，截取送重排的候选；本地候选数为零可走向量排序 | **保留**　完整融合榜用于补位。区分初筛数、送重排数与最终条数，保留未送重排候选。 |
+| M07 | 重点问题前两处向量命中按条件补相邻 AI 楼，可隔一条正常玩家消息，检查当前可用范围 | **保留**　邻楼可额外进入重排，符合条件的原文还可能带邻楼摘要。单列来源、去重及额外预算，勿将邻楼当作必然答案。 |
+| M08 | 重排读取清洗后的候选正文，缺失时用摘要；使用当前场景与可选重点问题，按预算分批及截断 | **保留**　保留并发限制、取消和批次下标还原。失败回退时重排分为空，另列向量参考分。 |
+| M09 | 原文择优后，本地混合、RRF、向量依次补摘要，按身份去重；原文在前，摘要在后，各按楼层正序 | **保留**　保留原文上限、阈值、补位配额、总数和深度。邻楼、事件和知识库附加项另列。 |
+| M10 | RRF 补位可优先在场或公开条目，高相似度和本地前 N 名可例外 | **保留**　仅影响相应补位顺序，不能与 M05 的本地加分混用。出厂 RRF 补位数为零，显示何时参数实际生效。 |
+| M11 | 摘要增删改后防抖同步，召回前对账，文本未变只更新正文及时间，手动重建、统计和清空当前聊天索引 | **保留**　共享同一轮索引任务。清缓存、重建索引和删除档案分别确认，告知是否会调用模型。 |
+| M12 | 本地词法索引使用 Worker、持久缓存、版本和差量同步；本地向量有索引元数据与评分逻辑 | **保留**　回归首次建库、增量、切聊天、取消、模型变化及缓存损坏。单独测主线程候选准备和评分耗时。 |
+| M13 | 召回缓存、请求失效、聊天切换、来源版本复核和注入清理 | **保留**　自动隐藏与本轮新增合法关联按兼容规则处理。重生成、人工改删和批量覆盖需中断并通知，旧结果不能串到下一轮。 |
+| M14 | 上次召回详情展示 Query、各路命中、融合灰卡、重排、补位、分数与最终注入 | **重做**　常用工具直达。按原文、摘要、邻楼、知识库和事件列开销，标明落选原因、降级和缓存命中。 |
+| M15 | 启动设置页探测柏宝库，向量存储也会探测并在后端与本机实现之间选择 | **删除**　按独立版目标移除柏宝库探测、请求和安装提示。先把共用向量类型移出旧包，迁移有效资料并验证本地检索、索引重建和跨分支隔离。 |
+| M16 | 带数据新聊可请求旧 bundle，旧元数据也影响起召判断 | **删除**　新流程不再生成远端快照。先确定 R02 的续聊需求，旧种子总结与可证明来源继续兼容，不能只删接口文件。 |
+| M17 | 全文检索、历史标签批量补填尚无对应的完整日用流程 | **重做**　后续单独实验。沿用查找范围、正文身份及更新失效规则，先区分未标注和已确认空值，避免重摘整库。 |
+
+**先讨论**　首版建议锁住既有双路排序和配额，先决定要看哪些诊断信息。全文检索以后按同一批漏召样例单独验收。
+
+源码与用例　[recall.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/vector/recall.ts) · [rewrite.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/vector/rewrite.ts) · [bm25-index.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/vector/bm25-index.ts) · [local-pagerank.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/vector/local-pagerank.ts) · [hybrid.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/vector/hybrid.ts) · [contextRecall.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/vector/contextRecall.ts) · [store.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/vector/store.ts) · [baibaoku.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/api/baibaoku.ts) · [RecallSettings.vue](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/pages/settings/RecallSettings.vue) · [hybridRecall.test.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/vector/hybridRecall.test.ts)
+
+## N 前情、状态与正文生成保护
+
+旧注入机制已接入本机档案校验和生成拦截。依赖宿主生成类型、分支有效性、摘要覆盖和提示槽。
+
+| 编号 | 日用现状 | v2 建议与理由 |
+| --- | --- | --- |
+| N01 | 历史节点按隐藏范围和有效来源选择，最近已发送全文不重复注入。时间范围可附相对时间 | **保留**　保留完整覆盖、窗口边界、旧导入节点及来源无效时的处理。日期浏览不得参与节点选择。 |
+| N02 | 前情、当前状态、时间提示、动态召回各自写入提示槽，状态深度随末楼有效摘要变化 | **保留**　分别显示是否写入、深度和大小。开关、切聊天、生成取消时清理旧槽，避免两个注入者重复写。 |
+| N03 | 仅剧情摘要模式、局势、生活、主角、地图、名册、好感和物品开关，计划、事件、变量、表格也可进状态 | **重做**　列出每块最终是否生效。当前关闭场景也挡住人物和物品，建议把位置判定与是否发送地图文字解耦，默认保持旧行为。 |
+| N04 | 普通、重新生成和 swipe 会走召回判断。续写仍核验前情，静默和扮演等路径有独立跳过条件 | **保留**　单测每种宿主事件，末楼变化仅允许已核实的前缀，不能整段复用不明来源的旧注入。 |
+| N05 | 生成前核对归档、召回结果、前情及提示槽。失败或取消、应有前情却缺失时暂停并通知 | **保留**　区分无命中、无需召回、有可用结果的降级和真正失败。暂停原因能直达修复入口，不能把所有空结果一概阻断。 |
+| N06 | 宿主提供生成组装后事件及停止接口时，再检查请求中的前情，异常尝试停止并记录 | **保留**　区分写入提示槽与组装后仍存在，记录停止是否成功。缺宿主能力时明确检查上限。 |
+| N07 | 档案页可查看、导出和清空生成暂停诊断 | **合并**　运行诊断与本轮召回互跳。优先展示阶段、生成类型、前情长度、槽位、失败原因，默认不收集整篇正文或密钥。 |
+
+**先讨论**　是否希望在聊天入口直接看本轮前情、状态和召回各自注入了多少内容？
+
+源码与用例　[generation.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/generation.ts) · [generation-diagnostics.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/generation-diagnostics.ts) · [inject.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/inject.ts) · [bridge.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/mnemosyne/bridge.ts) · [depth.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/vector/depth.ts) · [generation.test.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/generation.test.ts) · [swipe-injection.test.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/mnemosyne/swipe-injection.test.ts)
+
+## O 本机档案、分支和原文修订
+
+日用版同时保留聊天内的旧摘要与变动记录、Mnemosyne 本机档案及可重建索引。这里有最多的跨模块依赖，建议先保留可靠规则，再分离存储与界面。
+
+| 编号 | 日用现状 | v2 建议与理由 |
+| --- | --- | --- |
+| O01 | 打开聊天、保存、编辑、消息变化时识别宿主、故事、分支、消息与正文版本，自动归档 | **保留**　同内容不同楼不能串号，楼号只作显示。已绑定聊天重开不重复建档。 |
+| O02 | 聊天里的 bbs_leaf、逐楼变动与高层树，本机当前正文、记忆版本、选择及来源记录共同参与 | **重做**　先列各字段读写归属。建议逐步让独立档案负责版本和来源，宿主适配层负责定位和兼容。切换前对照读写、回退和导出结果。 |
+| O03 | 首载与旧格式适配、按楼重放得到当前人物物品等状态、保存前合并变动和刷新 | **重做**　保留一致的回放结果。复用未变前缀，按变动种类刷新，避免每个页面自行全量重放。 |
+| O04 | 同步队列合并重复请求，未变档案快速路径、来源指纹、提交代次和当前库检查 | **保留**　写入期间的新请求只补必要部分。切聊天、换库或任务过期后拒绝旧结果，不能仅比较楼数。 |
+| O05 | 区分流式候选、错误或截断回复、编辑勾号与已定稿正文；定位阻塞楼、分页核对、确认当前版本并重试 | **保留**　新楼无摘要且无相关依赖时正常归档。旧楼卡住可查看全文，确认只针对这一条正文和 swipe。 |
+| O06 | 已有摘要的正文编辑弹窗，可保留、修订、AI 草稿、稍后处理；按受影响顺序处理上层总结与事件 | **保留**　逐项确认，修一条不自动认可整条依赖链。开关只控制弹窗，保留后台待审核入口。 |
+| O07 | 来源差异只读查看，待审核分页、批量确认符合条件的 L0、手动改写、批量更新与停止 | **合并**　与编辑后弹窗共用审核动作，保留单条处理、逐层重建和失败续办，明确调用模型的操作。 |
+| O08 | 旧包缺生成基线、聊天保留摘要但档案缺版本、旧隐藏 AI 曾被当系统消息 | **保留**　分开处理人工确认、重新归档、预览与修复来源角色。不能把人工认可改写成原生成证据。 |
+| O09 | 不同 swipe 保留各自有效版本，正文被替换时回收失去引用的当前策略记录 | **保留**　保留其他 swipe、分支、审核证据、表历史和共享数据引用。不能按楼号清空所有版本。 |
+| O10 | 独立新故事、选择父聊天和继承前缀、已有宿主线索下尝试识别分支 | **保留**　可靠证据才自动继承，范围不明交给用户。核对摘要、事件和表格只带入截止前内容。 |
+| O11 | 聊天改名或失去绑定后查找、只读预览、确认接回原档案 | **保留**　与新建分支分开。相同名字或相同楼数都不足以证明是同一聊天。 |
+| O12 | 手动删除聊天档案，加载范围、查看共享原文保留数及确认 | **保留**　隔离高风险入口，明确哪些数据会永久消失。不得删其他分支所依赖的正文、摘要或宿主聊天。 |
+
+**先讨论**　哪些内容必须跟随 swipe 或分支回退，哪些应由整个人物或故事共享？这比先选数据库更重要。
+
+源码与用例　[archive/index.vue](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/pages/archive/index.vue) · [bridge.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/mnemosyne/bridge.ts) · [canonical.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/mnemosyne/canonical.ts) · [current-body.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/mnemosyne/current-body.ts) · [summary-edit-prompt.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/mnemosyne/summary-edit-prompt.ts) · [fork-memory.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/mnemosyne/fork-memory.ts) · [ReplyBlockerPanel.vue](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/components/ReplyBlockerPanel.vue) · [SummaryReviewPanel.vue](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/components/SummaryReviewPanel.vue) · [fork-review-continuity.test.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/mnemosyne/fork-review-continuity.test.ts)
+
+## P 备份、恢复与空间维护
+
+独立档案已有单档案和整库两种范围。依赖当前库、共享来源、表历史、TT 原生文件接口与后台任务。
+
+| 编号 | 日用现状 | v2 建议与理由 |
+| --- | --- | --- |
+| P01 | TT 本机明文自动备份，前台检查当前活动档案，各档案独立轮换，间隔至少 30 分钟，正常保留最近 10 份自动副本 | **保留**　不轮询所有未聊分支。显示最近成功、等待、失败起点和重试。关闭应用或无变化时不保证连续恢复点。 |
+| P02 | 手动备份为新起点、固定副本、列文件、只校验所选、恢复前重新读取校验 | **保留**　手动、固定和历史保护文件与自动轮换分开。列表存在不能当作已验证能恢复。 |
+| P03 | 单档案包导出与导入，携带必要共享记录，在现库仅恢复目标档案 | **保留**　恢复范围和分支身份先预览。检查不会改动其他聊天和全库配置。 |
+| P04 | 整库核心包包含全部档案、必要来源和非秘密配置，校验后恢复到新库再切换 | **保留**　目前校验器识别包版本 1–19，单文件限制 512 MiB。版本可识别不代表每个旧档已实测可迁。恢复失败保留原库。 |
+| P05 | 宿主聊天、额外知识库、向量索引、渠道配置和核心包边界不同 | **合并**　备份中心列明每种包包含、另备和需重建的内容。索引重建可能调用模型，不能静默执行。 |
+| P06 | 核心包按存储区、记录数和字节统计，复制体积报告，查看旧视图及历史索引规模 | **保留**　作为独立诊断按需运行，列表日常打开不计算整个包。 |
+| P07 | 清理已替换历史、共享内容复用、选择节点与来源前缀压缩、无损整理到新库 | **保留**　把删除失效版本和无损重排分成两项。后台计算并验证共享引用、分支、审核和表历史，最终提交前再核对版本。 |
+| P08 | 列出现用库和旧库，禁用或解除禁用旧库 | **保留**　提示禁用不删除、不释放空间，且不代表切换活动库。禁止仅凭旧名称自动删库。 |
+| P09 | 备份 Worker、进度、健康记录、延后与重试、原生能力不可用时提示 | **合并**　归入统一任务与诊断入口，保留宿主能力差异、手工导出和后台失败可见性。 |
+
+**先讨论**　希望首页长期显示哪些状态？建议常显最近一次成功时间，失败与长期未备份时提供直接入口。
+
+源码与用例　[CoreBackupPanel.vue](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/components/CoreBackupPanel.vue) · [CoreLibraryPanel.vue](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/components/CoreLibraryPanel.vue) · [core-backups.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/mnemosyne/core-backups.ts) · [core-backup-runtime.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/mnemosyne/core-backup-runtime.ts) · [archive-package.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/mnemosyne/archive-package.ts) · [migration.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/mnemosyne/migration.ts) · [history-cleanup.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/mnemosyne/history-cleanup.ts) · [core-reorganization.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/mnemosyne/core-reorganization.ts) · [restore-verification.test.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/mnemosyne/restore-verification.test.ts)
+
+## Q 模型通道、设置与更新
+
+副 API 与偏好从旧版演进，当前已有独立键、任务切换及宿主适配。依赖宿主配置、网络端点和具体任务。
+
+| 编号 | 日用现状 | v2 建议与理由 |
+| --- | --- | --- |
+| Q01 | 记忆引擎总开关、按角色排除、可选自动摘要、自动隐藏、编辑后处理和摘要模式 | **保留**　给出当前聊天生效情况。「仅注入剧情摘要」仍分析和保存结构化状态，停发状态块并停止新写物品及变量旁注，不能当作清空资料。 |
+| Q02 | 摘要与总结可分配副 API，未指定使用可用的主 API。事件和独立补表走专用发送函数，沿用摘要渠道或主 API | **保留**　按任务列明实际走哪个渠道，区分主 API、摘要、合并、事件、表格和检索，不假定自动继承所有降级设置。 |
+| Q03 | 渠道增删、地址、密钥、模型拉取与搜索、连通测试、温度、最大输出、超时、流式、思考强度和排除参数 | **重做**　通用连接配置与任务特有参数分层。测试结果明确是否调整地址，日志和可分享配置不带密钥。 |
+| Q04 | 摘要和总结可设备用渠道，仅命中特定内容错误时尝试一次；一般错误另走本任务重试 | **保留**　区分切换与重试。请求取消、来源过期、备用与首选相同时不能再发一轮。 |
+| Q05 | Query、Embedding、Rerank 各有独立配置，部分空值可继承。Query 走宿主转发，向量化和重排有前端请求路径 | **保留**　告诉用户各通道会发什么资料、走哪里、超时重试和输出限制如何生效。脱离柏宝库不等于停用自选模型。 |
+| Q06 | 宿主设置保存、旧本机值回迁、共享渠道与排除项版本、变更事件、防抖落盘 | **重做**　新键独立管理。迁移时核对旧配置，保留防抖与关闭前保存。待问是否还有插件依赖旧事件名。 |
+| Q07 | 运行期读取旧 baibai_book、bbs.*，以旧项目名发送共享事件和部分界面提示 | **删除**　新安装不再常态读取或广播旧协议，旧设置只走版本化迁移。先核对跨插件使用方。 |
+| Q08 | 后台查远端清单、版本角标、手动核对、确认后由宿主更新并刷新 | **重做**　日用版更新地址指向日用分支。独立版必须隔离发布来源、版本和扩展目录，防止互相覆盖。 |
+
+**先讨论**　摘要与合并之外，事件、补表是否需要单独选择渠道？现有配置能复用多少，先以日常操作决定。
+
+源码与用例　[settings/index.vue](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/pages/settings/index.vue) · [settings.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/api/settings.ts) · [client.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/api/client.ts) · [taskSender.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/api/taskSender.ts) · [rewrite.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/vector/rewrite.ts) · [embed.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/vector/embed.ts) · [update.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/update.ts) · [settings-persistence.test.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/api/settings-persistence.test.ts)
+
+## R 外部读取、迁移与发布边界
+
+这些功能很容易在只看九个页面时漏掉。原则是先辨别消费者，旧数据兼容与旧代码常驻分别决定。
+
+| 编号 | 日用现状 | v2 建议与理由 |
+| --- | --- | --- |
+| R01 | 公共只读对象 STMnemosyne、就绪与变更通知、斜杠命令 /mnemosyne-get、宏和文档导出 | **保留**　待问哪些脚本、世界书或工作台正在读。保留快照、楼前楼后、变量路径、历史与实际注入历史的不同含义，先用兼容适配再精简。 |
+| R02 | 带数据创建新对话可携带近期正文、压缩前情、起始状态与旧向量快照，群聊有限制 | **合并**　如仍使用，归入「新故事／继承／压缩续聊」选择。压缩续聊会重新组织聊天内容，与固定前缀分支不同。先验证种子状态和编号映射。 |
+| R03 | 从 Horae 迁入旧摘要、物品和计划，已有当前数据时有覆盖确认 | **删除**　待问是否尚有未迁聊天。若有，留离线或一次性导入；已迁入记录、旧文本清洗和普通旧总结导入分别保留。 |
+| R04 | 旧插件聊天字段、隐藏标记、合并种子、时间和变动旁注、旧库复制入口 | **合并**　收进只读兼容层和明确迁移向导，逐类核对数量、来源、分支、缺字段及失败记录。先验证可回退再切主路径。 |
+| R05 | 宿主菜单、消息监听、正则注册与卸载、保存、发送前拦截、消息定位、文件读写和设置桥接 | **合并**　集中在 TT／ST 适配层，启动与卸载幂等。宿主特性不可用时显示能力缺口，核心模块无需依赖页面 DOM。 |
+| R06 | 旧品牌文案、构建常量、样式前缀、旧注入槽清理逻辑和资源版本 | **重做**　新工程统一命名。界面文字可先替换，持久键、外部宏和存量正则须迁移；避免同时运行两个主动注入者。 |
+| R07 | 仓库还保留较早的手动搜索、适配探针、导入、存储和工作台实验 | **删除**　仅排除在 v2 日用运行包之外。历史试验及测试资料留档，不能把实验能力算作正式页面，也不应整目录删除。 |
+
+**先讨论**　仍依赖哪些外部读接口、旧数据源和续聊方式？决定哪些保留适配，哪些仅做单次转换。
+
+源码与用例　[register.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/public/register.ts) · [query.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/public/query.ts) · [carryover.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/carryover.ts) · [migrate.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/migrate.ts) · [context.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/st/context.ts) · [chat-save.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/st/chat-save.ts) · [index.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/index.ts) · [register.test.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/public/register.test.ts)
+
+## 核查与迁移注意事项
+
+### 核查范围
+
+以[插件清单](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/manifest.json)、[构建入口](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/vite.config.ts)、[启动文件](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/index.ts)和[页面注册表](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/pages/registry.ts)确定日用范围。对照[基线记录](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/notes/baibai-upstream-base.md)、[原版功能说明](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/notes/baibai-upstream-readme.md)和[固定上游树](https://github.com/Roballz/ST-BaiBai-Book/tree/393873acd27906a09308ae65fe7e636a3d3941ab)。旧说明与当前调用冲突时，优先取固定版本实际调用。
+
+- 按 Git 对象核对日用 src 下 205 个非测试文件。与固定上游同路径同内容 26 个，同路径内容已改 52 个，新增路径 127 个。新增路径包括拆分和迁移，不能据此判定原创比例或可删除比例。
+- 从启动文件沿静态引用可达 202 个文件，含类型、样式与 Worker 引用。其余是两份类型声明和一份测试夹具。可达不表示每个导出都在运行；公开接口、条件分支和历史读取仍需单看。
+- 对照 154 个测试文件和 16 个脚本或示例入口的命名引用。仅做源码和引用核查，未运行测试、构建、TT 真机、模型请求、旧档导入或性能基准。清单是用户操作与后台行为的讨论单位，同一能力的不同入口有交叉。
+- [历史工程目录](https://github.com/Roballz/liminal-axis-mnemosyne/tree/1b46d7eb972d9874ba8029b60c6c131c5189c76d/packages)和[独立应用](https://github.com/Roballz/liminal-axis-mnemosyne/tree/1b46d7eb972d9874ba8029b60c6c131c5189c76d/apps)只确认与当前构建入口的边界。日用安装包由根目录 src 构建，不能把旧工作台、独立导入器或技术试验当作本次日用功能。
+
+### 旧代码先查调用方
+
+| 建议处理 | 核查到的线索 | 保留条件 |
+| --- | --- | --- |
+| 迁走活跃依赖 | [向量存储](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/vector/store.ts)调用[柏宝库传输](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/api/baibaoku.ts)，[压缩续聊](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/carryover.ts)可创建 bundle，还有只引用类型的模块 | 用空库、现有档案、旧种子聊天分别跑通本地索引与回查。确认无旧服务网络调用后移除旧适配。 |
+| 优先核查未引用的导出 | vecDelete、embedToBase64、readVarsTagText、QUERY_REWRITE_MACROS、buildInjectionText、upsertScene、reparentScene、dailyCapture、confirmBinding 在这次检索中只见定义 | 只表明没有找到同名调用。核查外部脚本、动态访问及等价替代，不能因旧包装未用而删除地点编辑或档案绑定。 |
+| 保留测试意图 | commitEventBatch、prepareFloorEvent、joinFloorEvent、tablePrompt、parseTableOutput、restoreArchive、validateData 等在运行源码外仍有测试或脚本引用 | 先把测试迁到新入口并验证失败反例。表格现用的 summaryTablesPrompt 与旧 tablePrompt 不可混淆。 |
+| 兼容和品牌分开 | 旧样式、标题和日志可替换；聊天内的 bbs_leaf、bbs_omit、bbs_hidden、旧旁注及本机设置仍有读写含义 | 先建立字段对照、只读导入和回退验证。不能批量替换所有 bbs 字符串，也不自动清除旧库。 |
+
+### 值得保留的数值与语义对照
+
+| 项目 | 固定版本所见 | 讨论时别混用 |
+| --- | --- | --- |
+| [提示词档位](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/prompts.ts) | 详细 L0 为 400–900 字、L1 为 800–1,000 字；精简分别为 80–150、150–300 字。更高层内置上限在两档分别按输入的 50% 和 40% 计算 | 模板目标、实际输出和触发合并条数是三件事。自定义模板可能另有约束。 |
+| [摘要设置](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/api/settings.ts)与[设置界面](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/pages/settings/index.vue) | 模板编辑入口包括摘要、总结、二次总结、事件概要、最新进展、附加提示和时间标签。单楼及批量与上层预填充路径不同 | 设置页的提示文字可能滞后，实际发送顺序和启用状态要以组装后消息核对。 |
+| [召回默认值](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/api/settings.ts) | 向量、本地、送重排各 20，原文最多 2，本地摘要补位 2，RRF 补位 0，主配额总数 5，起召 30 个 AI 楼 | 用户改过的值优先。主配额不等于最终所有附加内容之和。 |
+| [事件材料](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/mnemosyne/event-settings.ts)与[补表材料](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/mnemosyne/table-backfill.ts) | 事件分批估算 token，表格按字符。事件概要和最新进展各有输出限制 | 累计成员数、每次材料量和每轮注入量分别计算。不能从分批提示词推断硬性的事件链容量。 |
+| [存储格式](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/mnemosyne/migration.ts)与[本机备份](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/mnemosyne/core-backups.ts) | 单档案外包版本、整库内容版本、数据库结构版本和扩展版本各自独立 | 不凭扩展版本号判定包可用。单档案恢复、整库切换和宿主聊天恢复是不同操作。 |
+
+### 性能与一致性复核
+
+下面是从代码结构识别的风险和建议验收方法，未测得真机耗时。每项先建立同设备、同数据的日用对照，再判断是否改善。
+
+| 场景 | 已有措施和风险 | 建议验证 |
+| --- | --- | --- |
+| 名册、物品与场景 | 人物仍按多个分组循环创建卡片，地点和物品标题下可堆很多节点。生活条目、摘要、事件已有分批呈现 | 用 200 人、单人 100 条生活记录及多级地点测首屏与滚动。核对 DOM 数量、返回位置、每次筛选读取次数。 |
+| 逐楼展开和编辑 | 抽屉已按需挂载，楼层挂载有批处理。新字段若每个卡头各自取历史会放大读取 | 约 1,500 条 L0 中只展开一楼，记录读库、重放和刷新次数。单改标签不应重写正文旁注或刷新无关列表。 |
+| 主动生成与召回 | [公共接口](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/public/register.ts)仍单独深度监听总结树；[本地评分](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/vector/store.ts)涉及向量遍历。词法检索已有 Worker | 对比冷启动、缓存命中、仅改一楼和切换聊天。分别量主线程计算、序列化、网络等待、重复读库，检查迟到结果。 |
+| 状态与地图 | 已有位置索引和派生缓存，新画布可能在拖动或缩放时反复计算整区 | 连续拖动、打开人物再返回，记录布局次数。只变视野不应触发档案写入、重新组装注入或全图重排。 |
+| 事件、表格与归档 | 事件与表格依赖档案版本，异步任务可能因自己的写入反复触发 | 流式回包、编辑保存、批量入链、补表冲突、手动停止和换库各跑一次，核对任务次数、重复保存及跨分支污染。 |
+| 大包与恢复 | 已有后台校验和共享引用，结构转换、序列化与跨线程传输仍可能增加峰值内存 | 用合成大档测校验、导出、恢复、回退及取消，确认其他分支未变。记录峰值内存和界面响应，区分可重建索引与不可丢来源。 |
+
+### 讨论次序建议
+
+1. **先走一遍聊天操作**。从 B 的本楼变动开始，确定看什么、怎么改、什么时候必须确认。串起 C、D、N、O 的生成、审核与回退。
+2. **再定哪些资料值得长期记录**。按 E、F、G、H、I、J、K、L 逐项决定自动写入、人工维护和模型可见范围。用同一处修改在其他入口的结果检查一致性。
+3. **最后对齐运行和迁移边界**。核对 M、P、Q、R，确认能安全退出的旧依赖，再回到 A 做手机原型。全文检索、历史补标签、阶段与大事件、按时间触发压缩均保留为后续议题。
