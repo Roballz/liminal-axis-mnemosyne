@@ -36,6 +36,7 @@
 **B02** 保留逐楼手动摘要、重生成、删除、忙碌反馈和防误触确认。覆盖或删除前列出人工修正数量、受影响的上层总结及其他关联。新结果通过校验才替换，失败、取消或来源变化时保留原有结果。
 
 - **仅重生成摘要正文**只更新本楼摘要文字。保持时间、地点、标签、人物、物品、生活档案、表格、计划和事件关联等不变。忽略模型额外返回的资料操作。文字确实变更时仍检查实际受影响的总结和索引。
+- **按字段重生成**与摘要页共用 [C 的生成与修订](mnemosyne-v2-summary.md#生成与修订)。可限定对象和字段，多内容分组支持选填修改要求。楼层卡片标明跨楼补建的资料来源区间和生效楼，允许回查依据，不把整段变动误记为发生在末楼。
 - **完整重生成**替换模型生成部分，默认保留人工修正、补录、手动事件关联和人工撤销意图。可在本次重生成中明确取消相应保留选项，说明影响范围。不能让已撤销的错误随重摘悄悄恢复。
 - 人工修改与模型结果冲突、旧记录无法可靠对应时，单列冲突待核对，未冲突的内容无需逐条再审。重生成的保留选项不能绕过生活档案的受保护操作确认。其他分支或其他 swipe 的人工记录不带入当前替换。
 
@@ -66,7 +67,7 @@
 
 ## 生活小档案的筛选与权限
 
-**D、E、M、N** 以下约束适用于摘要模型维护资料。日用基线的[单楼提示词](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/prompts.ts#L270-L282)和[写入处理](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/apply.ts#L1763-L1792)已有新增、更新、沉降和移除。现有[批量补摘](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/engine.ts#L1598-L1611)不写生活档案。批量任务是否扩展另议。
+**C、D、E、M、N** 以下约束适用于摘要模型维护资料。日用基线的[单楼提示词](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/prompts.ts#L270-L282)和[写入处理](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/apply.ts#L1763-L1792)已有新增、更新、沉降和移除。日用版[批量补摘](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/engine.ts#L1598-L1611)不写生活档案。v2 的[资料补建与完整补摘](mnemosyne-v2-summary.md#三种补摘方式)和批量修订均支持生活档案，沿用下列筛选、去重和权限。
 
 ### 准入与合并
 
