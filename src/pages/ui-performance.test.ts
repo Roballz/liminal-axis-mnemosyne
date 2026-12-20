@@ -196,3 +196,31 @@ test('variable tree edits do not serialize hidden source, while mode switches an
     page.saveTemplate(); expect(save).toHaveBeenLastCalledWith('chat', { json: { nested: { value: 21 } }, meaning: 'meaning', rule: 'rule' });
   } finally { scope.stop(); }
 });
+
+test('life filter reuses subject buckets, preserves tier order and resets after the last matching entry disappears', async () => {
+  const { lifeDetailSubject } = await import('@/memory/lifeDetails');
+  const subject = vi.fn(lifeDetailSubject);
+  const memory = Vue.reactive({ lifeDetails: [{ text: '旧档案', tier: 'active' },
+    ...Array.from({ length: 200 }, (_, i) => ({ text: '记录' + i, subject: i % 2 ? '甲' : '乙',
+      tier: i === 5 ? 'pinned' : i === 1 ? 'archive' : 'active' }))] });
+  const program = slice(source('./npcs/index.vue'), 'const lifeFilter =', '/* —— 生活小档案折叠');
+  const scope = Vue.effectScope();
+  try {
+    const page = scope.run(() => execute(program, { memory, lifeDetailSubject: subject, protagonistName: Vue.ref('合成主角'),
+      ref: Vue.ref, computed: Vue.computed, watch: Vue.watch }, 'lifeList,lifeFilter,lifeOptions,lifeGroups,lifeLimit'))!;
+    expect(page.lifeList.value).toHaveLength(201);
+    expect(page.lifeOptions.value).toContainEqual({ value: 'user', label: '主角 · 合成主角（1）' });
+    page.lifeLimit.value = 150;
+    page.lifeFilter.value = '甲'; await Vue.nextTick();
+    expect(page.lifeLimit.value).toBe(50);
+    expect(page.lifeList.value).toHaveLength(100);
+    expect(page.lifeList.value[0].text).toBe('记录5');
+    expect(page.lifeList.value.at(-1).text).toBe('记录1');
+    page.lifeFilter.value = '乙'; await Vue.nextTick();
+    expect(page.lifeGroups.value.pinned).toHaveLength(1);
+    page.lifeFilter.value = 'user'; await Vue.nextTick();
+    expect(page.lifeList.value).toHaveLength(1); expect(subject).toHaveBeenCalledTimes(201);
+    memory.lifeDetails.shift(); await Vue.nextTick();
+    expect(page.lifeFilter.value).toBe(''); expect(page.lifeList.value).toHaveLength(200);
+  } finally { scope.stop(); }
+});

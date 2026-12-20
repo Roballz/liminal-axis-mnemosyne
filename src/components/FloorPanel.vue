@@ -22,9 +22,11 @@ import { NPC_AFFINITY_FIELDS, affinityLevelFromInput, fmtNpcAffinity } from '@/m
 import ConfirmDialog from '@/components/ConfirmDialog.vue';
 import { getContext, type STMessage } from '@/st/context';
 import { toast } from '@/st/toast';
-import { getLeaf, leafValid, deleteLeafAt, editLeafAt, editLeafFull, planContentById, describeVarOp } from '@/memory/apply';
+import { getLeaf, leafValid, deleteLeafAt, editLeafAt, editLeafFull, editLeafLife, editLeafTags, planContentById, describeVarOp } from '@/memory/apply';
 import { engineState, floorBackfillState, regenerateFloor, setFloorOmit, summarizeFloor } from '@/memory/engine';
-import { derivedMeta } from '@/memory/store';
+import { derivedMeta, floorLifeHistory, memory } from '@/memory/store';
+import { normalizeTags } from '@/memory/contextTags';
+import { captureField, changeLife, changeTerm, lifeDraft, lifeLabels, lifeRows, tagLabels, type TagField } from './floorMetadata';
 import { ui } from '@/state/ui';
 import type { LeafExtra, StoredDelta, ItemDelta, NpcDelta, VarOp, JsonValue } from '@/memory/types';
 
@@ -307,9 +309,64 @@ const edit = reactive<{
   varDelta: '',
 });
 
+/* —— 本楼摘要标签与生活小档案：只在抽屉展开时读取，编辑共用 editKey。 —— */
+const termGroups = computed(() => {
+  const tags = normalizeTags(leaf.value?.tags);
+  return (Object.keys(tagLabels) as TagField[]).map(field => ({
+    field, label: tagLabels[field], terms: tags?.[field], key: 'terms:' + field,
+  }));
+});
+const lifeEntries = computed(() => {
+  const l = leaf.value, ops = l?.delta.lifeDetails;
+  return l && ops ? lifeRows(l, getContext()?.name1?.trim() || '主角', floorLifeHistory(ops)) : [];
+});
+type LifeRow = (typeof lifeEntries.value)[number];
+const lifeEdit = ref<ReturnType<typeof lifeDraft> | null>(null);
+const termEdit = ref({ index: -1, text: '' });
+const lifeSubjects = computed(() => {
+  const names = new Set(memory.npcs.map(n => n.name));
+  for (const d of memory.lifeDetails) if (d.subject) names.add(d.subject);
+  if (lifeEdit.value) names.add(lifeEdit.value.subject);
+  names.delete('user');
+  return [{ value: 'user', label: '主角 · ' + (getContext()?.name1?.trim() || '主角') },
+    ...[...names].map(value => ({ value, label: value }))];
+});
+let fieldCurrent: (() => boolean) | undefined;
+function openField(field: TagField | LifeRow, key: string) {
+  if (!leaf.value || !valid.value || omit.value) return;
+  fieldCurrent = captureField(props.floor, leaf.value, field);
+  beginEdit(key);
+}
+function openTerm(field: TagField, index = -1, text = '') {
+  termEdit.value = { index, text };
+  openField(field, 'terms:' + field);
+}
+function openLife(row: LifeRow) {
+  lifeEdit.value = row.detail && (row.op === 'add' || row.op === 'update') ? lifeDraft(row.detail) : null;
+  openField(row, row.key);
+}
+function commitField(save: (l: LeafExtra) => boolean) {
+  if (summarizingHere.value) return toast('本楼正在重新生成摘要，请稍后再编辑', 'warning');
+  try {
+    const l = getLeaf(getContext()?.chat?.[props.floor]);
+    if (!l || !fieldCurrent?.() || !save(l)) {
+      toast('聊天、摘要或条目已变化，请重新打开编辑', 'warning');
+    }
+    cancelEdit();
+  } catch (error) { toast((error as Error).message, 'warning'); }
+}
+function saveTerm(field: TagField, remove = false) {
+  const { index, text } = termEdit.value;
+  commitField(l => editLeafTags(props.floor, l.id, changeTerm(l.tags, field, index, remove ? null : text)));
+}
+function saveLife(row: LifeRow, remove = false) {
+  if (!remove && !lifeEdit.value) return;
+  commitField(l => editLeafLife(props.floor, l.id, changeLife(l.delta.lifeDetails!, row, remove ? null : lifeEdit.value)));
+}
+
 // 叶子消失 / 番外时退出编辑
 watch([omit, leaf], () => {
-  if (editKey.value && (omit.value || !leaf.value)) editKey.value = null;
+  if (editKey.value && (omit.value || !leaf.value || (fieldCurrent && !fieldCurrent()))) cancelEdit();
 });
 
 // 触屏判定:移动端进入编辑不自动聚焦——自动 focus 会立刻弹出输入法,挡住界面。
@@ -325,6 +382,7 @@ function setFocus(el: unknown) {
 }
 function beginEdit(key: string) {
   if (omit.value || !leaf.value) return;
+  if (!key.startsWith('terms:') && !key.startsWith('life:')) fieldCurrent = undefined;
   focusEl.value = null; // 清掉上一次编辑的(已卸载)输入框引用,避免 focus 到游离节点
   editKey.value = key;
   void nextTick(() => {
@@ -343,7 +401,7 @@ function autosize(el: HTMLTextAreaElement) {
 function autosizeAll() {
   const root = focusEl.value?.closest('.bbs-fp-editform, .bbs-fp-texteditor');
   root?.querySelectorAll('textarea').forEach(t => autosize(t as HTMLTextAreaElement));
-  if (focusEl.value instanceof HTMLTextAreaElement) autosize(focusEl.value);
+  if (!root && focusEl.value instanceof HTMLTextAreaElement) autosize(focusEl.value);
 }
 function onTextInput(e: Event) {
   autosize(e.target as HTMLTextAreaElement);
@@ -354,6 +412,8 @@ function onFieldKeydown(e: KeyboardEvent) {
   if (e.key === 'Enter') e.preventDefault();
 }
 function cancelEdit() {
+  fieldCurrent = undefined;
+  lifeEdit.value = null;
   editKey.value = null;
 }
 
@@ -770,7 +830,78 @@ const groups = computed(() => [
               </p>
 
               <!-- 变动分组:每类目一张小卡(图标标题 + 标签流);点标签就地编辑(可编辑类)或展开删除 -->
-              <div v-if="hasAnyDelta" class="bbs-fp-groups">
+              <div v-if="valid || hasAnyDelta" class="bbs-fp-groups">
+                <section v-if="valid" class="bbs-fp-group bbs-fp-terms">
+                  <span class="bbs-fp-gtitle"><Icon name="summary" class="bbs-fp-gicon" />摘要标签</span>
+                  <template v-for="group in termGroups" :key="group.key">
+                    <div class="bbs-fp-term-row">
+                      <span class="bbs-fp-term-label">{{ group.label }}</span>
+                      <div class="bbs-fp-term-list">
+                        <button v-for="(term, i) in group.terms" :key="i" type="button" class="bbs-fp-term"
+                          :class="{ 'is-selected': editKey === group.key && termEdit.index === i }"
+                          :disabled="omit" :title="'编辑' + group.label" @click="openTerm(group.field, i, term)">{{ term }}</button>
+                        <span v-if="!group.terms?.length" class="bbs-fp-term-empty">{{ group.terms ? '无' : '未标注' }}</span>
+                        <button v-if="!omit" type="button" class="bbs-fp-term is-add" :aria-label="'添加' + group.label"
+                          @click="openTerm(group.field)"><Icon name="plus" /></button>
+                      </div>
+                    </div>
+                    <div v-if="editKey === group.key" class="bbs-fp-editform">
+                      <textarea :ref="setFocus" v-model="termEdit.text" rows="1" class="bbs-input bbs-fp-nfield"
+                        :aria-label="group.label" :placeholder="'填写一个' + group.label + '标签'" @input="onTextInput" />
+                      <div class="bbs-fp-editfoot">
+                        <button v-if="termEdit.index >= 0" class="bbs-fp-editdel" type="button" @click="saveTerm(group.field, true)"><Icon name="trash" />删除</button>
+                        <span class="bbs-fp-editfoot-spacer"></span>
+                        <button class="bbs-btn bbs-btn-sm" type="button" @click="cancelEdit">取消</button>
+                        <button class="bbs-btn bbs-btn-sm bbs-btn-primary" type="button" :disabled="!termEdit.text.trim()" @click="saveTerm(group.field)">保存</button>
+                      </div>
+                    </div>
+                  </template>
+                </section>
+                <section v-if="valid && lifeEntries.length" class="bbs-fp-group bbs-fp-life">
+                  <span class="bbs-fp-gtitle"><Icon name="bookmark" class="bbs-fp-gicon" />生活小档案 · {{ lifeEntries.length }} 条</span>
+                  <div class="bbs-fp-flow">
+                    <template v-for="row in lifeEntries" :key="row.key">
+                      <div v-if="editKey === row.key" class="bbs-fp-editform">
+                        <template v-if="lifeEdit">
+                          <div class="bbs-fp-nrow">
+                            <span class="bbs-fp-nlabel">人物</span>
+                            <BbsSelect v-model="lifeEdit.subject" :options="lifeSubjects" aria-label="所属人物" />
+                          </div>
+                          <label class="bbs-fp-nrow">
+                            <span class="bbs-fp-nlabel">内容</span>
+                            <textarea :ref="setFocus" v-model="lifeEdit.text" rows="2" class="bbs-input bbs-fp-nfield" @input="onTextInput" />
+                          </label>
+                          <label class="bbs-fp-nrow">
+                            <span class="bbs-fp-nlabel">主题</span>
+                            <input v-model="lifeEdit.topics" class="bbs-input bbs-fp-nfield" placeholder="顿号分隔，最多 3 个" />
+                          </label>
+                          <label class="bbs-fp-nrow">
+                            <span class="bbs-fp-nlabel">关键词</span>
+                            <input v-model="lifeEdit.anchors" class="bbs-input bbs-fp-nfield" placeholder="顿号分隔，最多 5 个" />
+                          </label>
+                          <label class="bbs-fp-nrow">
+                            <span class="bbs-fp-nlabel">时效至</span>
+                            <input v-model="lifeEdit.until" class="bbs-input bbs-fp-nfield" placeholder="留空为长期" />
+                          </label>
+                        </template>
+                        <p v-else class="bbs-fp-editreadonly">{{ lifeLabels[row.op] }} · {{ row.text }}</p>
+                        <div class="bbs-fp-editfoot">
+                          <button class="bbs-fp-editdel" type="button" @click="saveLife(row, true)"><Icon name="trash" />{{ row.op === 'add' ? '删除' : '撤销' + lifeLabels[row.op] }}</button>
+                          <span class="bbs-fp-editfoot-spacer"></span>
+                          <button class="bbs-btn bbs-btn-sm" type="button" @click="cancelEdit">取消</button>
+                          <button v-if="lifeEdit" class="bbs-btn bbs-btn-sm bbs-btn-primary" type="button" :disabled="!lifeEdit.text.trim()" @click="saveLife(row)">保存</button>
+                        </div>
+                      </div>
+                      <button v-else class="bbs-fp-tagline is-btn" :class="'op-' + row.op" type="button" :disabled="omit" @click="openLife(row)">
+                        <span class="bbs-fp-op">{{ lifeLabels[row.op] }}</span>
+                        <span class="bbs-fp-tagbody">
+                          <span class="bbs-fp-tagmain">{{ row.text }}</span>
+                          <span v-if="row.sub" class="bbs-fp-tagsub">{{ row.sub }}</span>
+                        </span>
+                      </button>
+                    </template>
+                  </div>
+                </section>
                 <template v-for="g in groups" :key="g.title">
                 <section v-if="g.tags.length" class="bbs-fp-group">
                   <span class="bbs-fp-gtitle"><Icon :name="g.icon" class="bbs-fp-gicon" />{{ g.title }}</span>
@@ -1150,8 +1281,37 @@ const groups = computed(() => [
   padding-top: 12px;
   border-top: 1px dashed var(--bbs-line);
 }
-/* 类目小卡:抬起面(surface),浮在 bg 外层卡之上——对齐主界面 .bbs-plan 卡片 */
+/* 词条可逐个点选，长伏笔在可用宽度内换行。 */
+.bbs-fp-term-row {
+  display: grid;
+  grid-template-columns: 4.2em minmax(0, 1fr);
+  gap: 8px;
+  font-size: 12px;
+  align-items: start;
+}
+.bbs-fp-term-label, .bbs-fp-term-empty { line-height: 28px; color: var(--bbs-ink-soft); }
+.bbs-fp-term-empty { color: var(--bbs-ink-muted); }
+.bbs-fp-term-list { display: flex; flex-wrap: wrap; gap: 5px; }
+.bbs-fp-term {
+  min-height: 28px;
+  padding: 4px 8px;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  text-align: left;
+  font: inherit;
+  line-height: 1.45;
+  background: var(--bbs-surface-2);
+  color: var(--bbs-ink);
+  border: 1px solid var(--bbs-line);
+  border-radius: var(--bbs-radius-sm);
+  cursor: pointer;
+}
+.bbs-fp-term.is-add { display: inline-flex; align-items: center; color: var(--bbs-accent); background: transparent; border-style: dashed; }
+.bbs-fp-term.is-selected, .bbs-fp-term:hover:not(:disabled) { border-color: var(--bbs-accent); background: var(--bbs-accent-soft); }
+.bbs-fp-terms .bbs-fp-editfoot, .bbs-fp-life .bbs-fp-editfoot { flex-wrap: wrap; gap: 4px; }
+.bbs-fp-terms textarea.bbs-fp-nfield { flex: none; }
 .bbs-fp-group {
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 8px;

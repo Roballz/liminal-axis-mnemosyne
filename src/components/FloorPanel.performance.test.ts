@@ -4,11 +4,11 @@ import { createSSRApp, createRenderer, defineComponent, h, nextTick, ssrContextK
 import { renderToString } from 'vue/server-renderer';
 import { readFileSync } from 'node:fs';
 import { parse, compileScript, compileTemplate } from 'vue/compiler-sfc';
-const mocks = vi.hoisted(() => ({ chat: [] as any[], writes: vi.fn(), fullWrites: vi.fn() }));
+const mocks = vi.hoisted(() => ({ chat: [] as any[], writes: vi.fn(), fullWrites: vi.fn(), life: vi.fn(), tags: vi.fn() }));
 vi.mock('@/st/context', () => ({ getContext: () => ({ chat: mocks.chat, getCurrentChatId: () => 'synthetic' }) }));
-vi.mock('@/memory/apply', () => ({ getLeaf: (m: any) => m?.extra?.bbs_leaf ?? null, leafValid: () => true, deleteLeafAt: vi.fn(), editLeafAt: mocks.writes, editLeafFull: mocks.fullWrites, planContentById: vi.fn(), describeVarOp: vi.fn() }));
+vi.mock('@/memory/apply', () => ({ getLeaf: (m: any) => m?.extra?.bbs_leaf ?? null, leafValid: () => true, deleteLeafAt: vi.fn(), editLeafAt: mocks.writes, editLeafFull: mocks.fullWrites, editLeafLife: mocks.life, editLeafTags: mocks.tags, planContentById: vi.fn(), describeVarOp: vi.fn() }));
 vi.mock('@/memory/engine', async () => ({ engineState: (await import('vue')).reactive({ running: false }), floorBackfillState: (await import('vue')).reactive({ running: false }), regenerateFloor: vi.fn(), setFloorOmit: vi.fn(), summarizeFloor: vi.fn() }));
-vi.mock('@/memory/store', async () => ({ derivedMeta: (await import('vue')).reactive({ rev: 0 }) }));
+vi.mock('@/memory/store', async () => ({ derivedMeta: (await import('vue')).reactive({ rev: 0 }), floorLifeHistory: () => undefined, memory: { npcs: [], lifeDetails: [] } }));
 vi.mock('@/state/ui', () => ({ ui: { theme: 'day' } }));
 vi.mock('./FloorEventAction.vue', () => ({ default: defineComponent({ render: () => null }) }));
 vi.mock('./ConfirmDialog.vue', () => ({ default: defineComponent({ render: () => null }) }));
@@ -30,9 +30,10 @@ function mount() { const root = make('root'), app = renderer.createApp(Panel, { 
 async function flush() { await nextTick(); await nextTick(); await nextTick(); }
 let deltaReads = 0;
 beforeEach(() => {
+  mocks.tags.mockReset().mockReturnValue(true); mocks.life.mockReset().mockReturnValue(true);
   deltaReads = 0; mocks.writes.mockReset(); mocks.fullWrites.mockReset();
   mocks.chat = Array.from({ length: 155 }, (_, i) => ({ mes: '合成正文', extra: { bbs_leaf: {
-    id: `leaf-${i}`, text: '合成长摘要'.repeat(2_000), delta: { get items() { deltaReads++; return { add: [{ name: '保留草稿测试物品', qty: 1 }] }; } },
+    id: `leaf-${i}`, text: '合成长摘要'.repeat(2_000), delta: { get lifeDetails() { deltaReads++; return undefined; }, get items() { deltaReads++; return { add: [{ name: '保留草稿测试物品', qty: 1 }] }; } },
   } } }));
   vi.stubGlobal('HTMLInputElement', class {}); vi.stubGlobal('HTMLTextAreaElement', class {});
 });
@@ -55,4 +56,33 @@ test('opening mounts details; closing removes details but preserves the edit dra
   button(root, '保存').props.onClick(); await flush();
   expect(mocks.writes).toHaveBeenCalledExactlyOnceWith(0, '未保存的人工草稿', '', '');
   expect(mocks.fullWrites).not.toHaveBeenCalled();
+});
+
+test('one group with four tag rows, per-term writes, and separate editable life rows', async () => {
+  const leaf = mocks.chat[0].extra.bbs_leaf;
+  leaf.tags = { version: 1, participants: ['小夏'], mentioned: ['小青'], concepts: ['借用', '玉佩'],
+    hooks: ['约定归还'], planIds: ['p'], eventIds: ['e'], public: { reason: '公开约定' } };
+  leaf.delta = { lifeDetails: { add: [{ text: '早起' }, { subject: '小夏', text: '夜读', topics: ['作息'] }] } };
+  const root = mount(); await flush();
+  const click = async (label: string) => { button(root, label).props.onClick(); await flush(); };
+  nodes(root).find(n => n.type === 'header')!.props.onClick(); await flush();
+  const sections = nodes(root).filter(n => n.type === 'section');
+  expect(sections).toHaveLength(2);
+  for (const text of ['摘要标签', '小夏', '小青', '借用', '玉佩', '约定归还']) expect(content(sections[0])).toContain(text);
+  expect(content(sections[1])).toContain('生活小档案');
+  expect(content(sections[1])).toContain('小夏：夜读');
+  await click('借用');
+  const fill = (text: string) => nodes(root).find(n => n.type === 'textarea')!.props['onUpdate:modelValue'](text);
+  fill('借阅'); await click('保存');
+  expect(mocks.tags).toHaveBeenCalledExactlyOnceWith(0, 'leaf-0', { ...leaf.tags, concepts: ['借阅', '玉佩'] });
+  await click('小青'); await click('删除');
+  expect(mocks.tags).toHaveBeenLastCalledWith(0, 'leaf-0', { ...leaf.tags, mentioned: [] });
+  await click('小夏：夜读'); fill('夜间阅读'); await click('保存');
+  expect(mocks.life).toHaveBeenCalledExactlyOnceWith(0, 'leaf-0', { add: [{ text: '早起' }, { subject: '小夏', text: '夜间阅读', topics: ['作息'] }] });
+  await click('早起'); await click('删除');
+  expect(mocks.life).toHaveBeenLastCalledWith(0, 'leaf-0', { ...leaf.delta.lifeDetails, remove: ['detail:leaf-0#0'] });
+  await click('小夏：夜读'); fill('未保存'); await click('取消');
+  expect(mocks.life).toHaveBeenCalledTimes(2);
+  expect(mocks.fullWrites).not.toHaveBeenCalled();
+  expect(mocks.writes).not.toHaveBeenCalled();
 });

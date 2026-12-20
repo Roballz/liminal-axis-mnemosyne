@@ -14,7 +14,7 @@ import { ageDisplay } from '@/memory/timeRel';
 import type { MemLifeDetail, MemNpc } from '@/memory/types';
 import { getContext } from '@/st/context';
 import { toast } from '@/st/toast';
-import { computed, nextTick, ref } from 'vue';
+import { computed, nextTick, ref, watch } from 'vue';
 
 // NPC 是从叶子摘要重放出的派生数据,手动操作写入「最新一条有效叶子」;无有效叶子时无处挂载。
 const hasLeaf = computed(() => derivedMeta.hasLeaf);
@@ -77,17 +77,37 @@ function saveProtagonistEdit() {
 }
 
 /* —— 生活小档案(三投放层:置顶常驻 / 时效相关浮现 / 沉降仅触发)—— */
+const lifeFilter = ref('');
+const lifePageSize = 50;
+const lifeLimit = ref(lifePageSize);
+// 一次按层级排好所有条目，再分到各人物。筛选不重扫，置顶限额仍按全体计算。
 const lifeGroups = computed(() => {
-  const pinned: MemLifeDetail[] = [];
-  const active: MemLifeDetail[] = [];
-  const archive: MemLifeDetail[] = [];
+  const pinned: MemLifeDetail[] = [], active: MemLifeDetail[] = [], archive: MemLifeDetail[] = [];
   for (const d of memory.lifeDetails) {
     (d.tier === 'pinned' ? pinned : d.tier === 'archive' ? archive : active).push(d);
   }
-  return { pinned, active, archive };
+  const all = [...pinned, ...active, ...archive];
+  const bySubject = new Map<string, MemLifeDetail[]>();
+  for (const d of all) {
+    const subject = lifeDetailSubject(d);
+    const rows = bySubject.get(subject);
+    if (rows) rows.push(d);
+    else bySubject.set(subject, [d]);
+  }
+  return { all, bySubject, pinned };
 });
-/* 列表顺序 = 置顶 → 时效/长期 → 沉降;层级差异交给卡片样式表达(置顶金条/沉降虚线),不再挂分组标题 */
-const lifeList = computed(() => [...lifeGroups.value.pinned, ...lifeGroups.value.active, ...lifeGroups.value.archive]);
+const lifeOptions = computed(() => [
+  { value: '', label: '全部人物' },
+  ...[...lifeGroups.value.bySubject].map(([value, rows]) => ({
+    value, label: `${value === 'user' ? '主角 · ' + protagonistName.value : value}（${rows.length}）`,
+  })),
+]);
+const lifeList = computed(() => lifeGroups.value.bySubject.get(lifeFilter.value) ?? lifeGroups.value.all);
+const shownLife = computed(() => lifeList.value.slice(0, lifeLimit.value));
+watch(lifeFilter, () => { lifeLimit.value = lifePageSize; });
+watch(() => lifeFilter.value && !lifeGroups.value.bySubject.has(lifeFilter.value), missing => {
+  if (missing) lifeFilter.value = '';
+});
 
 /* —— 生活小档案折叠:与摘要页计划/悬念同款。折叠态是本机视图偏好,走 localStorage、不进 apiSettings —— */
 const LIFE_COLLAPSE_KEY = 'bbs.ui.lifeCollapsed.v1';
@@ -142,7 +162,7 @@ const detailSubjectOptions = computed(() => [
     .filter(name => name !== 'user').map(name => ({ value: name, label: name })),
 ]);
 function openDetailComposer() {
-  detailEditing.value = { id: null, subject: 'user', text: '', topics: '', anchors: '', until: '' };
+  detailEditing.value = { id: null, subject: lifeFilter.value || 'user', text: '', topics: '', anchors: '', until: '' };
 }
 function openDetailEdit(d: MemLifeDetail) {
   detailEditing.value = { id: d.id, subject: lifeDetailSubject(d), text: d.text, topics: d.topics.join('/'), anchors: d.anchors.join('/'), until: d.until ?? '' };
@@ -370,7 +390,7 @@ function confirmRemove() {
         >
           <Icon v-if="lifeFoldable" name="chevron" class="bbs-fold-caret" :class="{ 'is-collapsed': !lifeShown }" />
           <h2 class="bbs-life-title" title="置顶条常驻发送;时效/长期条按相关性浮现;沉降条仅关键词触发">生活小档案</h2>
-          <span v-if="lifeFoldable" class="bbs-fold-count">{{ memory.lifeDetails.length }}</span>
+          <span v-if="lifeFoldable" class="bbs-fold-count">{{ lifeFilter ? lifeList.length + ' / ' : '' }}{{ memory.lifeDetails.length }}</span>
         </button>
         <span v-if="apiSettings.summaryOnlyMode" class="bbs-npc-grouphint is-local-only">仅供柏宝书记录,不发送给主对话 AI</span>
         <button
@@ -386,8 +406,12 @@ function confirmRemove() {
       <!-- grid 1fr↔0fr 收展:高度自适应、无需写死 max-height;reduced-motion 下瞬切(见样式) -->
       <div class="bbs-fold-wrap" :class="{ 'is-collapsed': !lifeShown }">
         <div class="bbs-fold-inner">
-          <div v-if="lifeList.length" class="bbs-life-group">
-            <article v-for="d in lifeList" :key="d.id" class="bbs-life" :class="`is-${d.tier}`">
+          <div v-if="lifeShown && lifeFoldable" class="bbs-life-group">
+            <div class="bbs-life-filter">
+              <BbsSelect v-model="lifeFilter" :options="lifeOptions" aria-label="按人物筛选生活小档案" />
+              <span aria-live="polite">共 {{ lifeList.length }} 条</span>
+            </div>
+            <article v-for="d in shownLife" :key="d.id" class="bbs-life" :class="`is-${d.tier}`">
               <div class="bbs-life-main">
                 <p class="bbs-life-text">{{ fmtLifeDetail(d, protagonistName) }}</p>
                 <div v-if="d.topics.length || d.until" class="bbs-life-meta">
@@ -417,6 +441,9 @@ function confirmRemove() {
                 <button class="bbs-item-act bbs-item-del" type="button" title="删除" @click="removeDetail(d)"><Icon name="trash" /></button>
               </span>
             </article>
+            <button v-if="lifeLimit < lifeList.length" class="bbs-btn" type="button" @click="lifeLimit += lifePageSize">
+              显示更多（{{ lifeLimit }} / {{ lifeList.length }}）
+            </button>
           </div>
           <p v-if="!memory.lifeDetails.length" class="bbs-npc-mainhint">尚无生活细节。摘要会记录主角及主要角色明确说过/正文揭示的偏好、习惯和近况,每条标明所属人物;也可手动添加或纠正归属。</p>
         </div>
@@ -1380,6 +1407,16 @@ function confirmRemove() {
   }
 }
 
+.bbs-life-filter {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 8px;
+  color: var(--bbs-ink-soft);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.bbs-life-filter .bbs-select-box { flex: 1; min-width: 0; }
 .bbs-life-group {
   margin-top: 8px;
 }

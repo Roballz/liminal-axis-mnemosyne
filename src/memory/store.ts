@@ -2,7 +2,8 @@ import { apiSettings, currentCharKey } from '@/api/settings';
 import { getContext, type STMessage } from '@/st/context';
 import { saveChatNow, scheduleChatSave, reportChatSaveError } from '@/st/chat-save';
 import { reactive, toRaw } from 'vue';
-import { deriveMemory, expandVarMacros, getLeaf, leafValid, mergeTemplates } from './apply';
+import { deriveLifeDetails, deriveMemory, expandVarMacros, getLeaf, leafValid, mergeTemplates } from './apply';
+import type { LifeHistory } from './lifeDetails';
 import { DerivedInputs } from './derived-inputs';
 import { isAiFloor, pendingAiFloors } from './engine';
 import { latestStoryTime } from './timeTag';
@@ -56,6 +57,23 @@ function optText(v: unknown): string | undefined {
 let derivedChat: STMessage[] | null | undefined;
 let derivedInputs = new DerivedInputs();
 let derivedTail: LeafExtra | undefined;
+let lifeHistory: LifeHistory = new WeakMap();
+export function floorLifeHistory(ops: NonNullable<StoredDelta['lifeDetails']>) {
+  return lifeHistory.get(ops);
+}
+
+/** 标签不参与实体重放。单改档案只重算生活条目，沿用已有的版本通知和合并保存。 */
+export function publishLeafMetadata(chat: STMessage[], kind: 'tags' | 'life') {
+  if (chat !== derivedChat) return recomputeDerived();
+  if (kind === 'life') {
+    const history: LifeHistory = new WeakMap();
+    const rows = deriveLifeDetails(chat, history);
+    lifeHistory = history;
+    memory.lifeDetails.splice(0, memory.lifeDetails.length, ...rows);
+  }
+  derivedInputs = new DerivedInputs();
+  derivedMeta.rev++;
+}
 
 /** The last visible operation changes no paths, summary text, links or other entities.
  * Publish just those two fields. A later host render must verify its own inputs. */
@@ -88,7 +106,9 @@ export function recomputeDerived(onlyIfChanged = false): void {
   if (onlyIfChanged && chat === derivedChat && derivedInputs.matches(inputs)) return;
   const proof = new DerivedInputs();
   proof.remember(inputs);
-  const d = deriveMemory(chat, undefined, seed);
+  const history: LifeHistory = new WeakMap();
+  const d = deriveMemory(chat, undefined, seed, history);
+  lifeHistory = history;
   memory.state.time = d.state.time;
   memory.state.location = d.state.location;
   memory.state.locationPath = d.state.locationPath;

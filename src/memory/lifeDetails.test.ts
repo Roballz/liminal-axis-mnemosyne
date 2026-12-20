@@ -263,3 +263,97 @@ describe('实际摘要与跨对话继承', () => {
     expect(target.chat[0].extra!.bbs_leaf!.delta.lifeDetails!.add!.map(d => d.subject)).toEqual(['user', '艾琳', '小夏', '阿禾']);
   });
 });
+
+describe('楼层摘要卡片单项操作', () => {
+  it('仅删除本楼中间的新增，不让后续归属、更新或沉降串到旁边的序号', async () => {
+    const { editLeafLife, getLeaf } = await import('./apply');
+    const { changeLife, lifeRows } = await import('@/components/floorMetadata');
+    const first = message({ time: '旧时刻', lifeDetails: { add: [detail('甲'), detail('乙'), detail('丙')] } });
+    const l = getLeaf(first)!;
+    l.timeLabel = '旧时间标签';
+    const id = (n: number) => `detail:${l.id}#${n}`;
+    const later = message({ lifeDetails: { update: [{ id: id(2), text: '新内容' }], archive: [id(2)] } });
+    const ctx = useChat([first, later]);
+    const before = JSON.stringify(later), original = first.mes;
+    const rows = lifeRows(l, '主角');
+    expect(editLeafLife(0, l.id, changeLife(l.delta.lifeDetails!, rows[1], null))).toBe(true);
+    expect(lifeRows(l, '主角').map(r => r.id)).toEqual([id(0), id(2)]);
+    expect(memory.lifeDetails.map(d => d.id)).toEqual([id(0), id(2)]);
+    expect(memory.lifeDetails[1]).toMatchObject({ subject: '丙', tier: 'archive', text: '新内容' });
+    expect(deriveMemory(JSON.parse(JSON.stringify(ctx.chat))).lifeDetails).toEqual(memory.lifeDetails);
+    expect(JSON.stringify(later)).toBe(before);
+    expect(first.mes).toBe(original); expect(l.timeLabel).toBe('旧时间标签'); expect(l.delta.time).toBe('旧时刻');
+    await vi.advanceTimersByTimeAsync(1600);
+    expect(ctx.saveChat).toHaveBeenCalledTimes(1);
+  });
+
+  it('仅写主题的更新可改词或清空，不固化旧字段，不读取未来楼层，沉降和移除可单独撤销', async () => {
+    const { editLeafLife, getLeaf } = await import('./apply');
+    const { floorLifeHistory } = await import('./store');
+    const { changeLife, lifeDraft, lifeRows } = await import('@/components/floorMetadata');
+    const first = message({ lifeDetails: { add: [detail('甲', '早起'), detail('乙', '夜读')] } });
+    const [a, b] = deriveMemory([first]).lifeDetails.map(d => d.id);
+    const second = message({ lifeDetails: { update: [{ id: a, topics: ['日常'] }], archive: [a], remove: [b] } });
+    const last = message({ lifeDetails: { update: [{ id: a, subject: '丙', text: '后来的变化' }] } });
+    useChat([first, second, last]);
+    const l = getLeaf(second)!;
+    const rows = () => lifeRows(l, '主角', floorLifeHistory(l.delta.lifeDetails!));
+    expect(rows().map(r => r.text)).toEqual(['甲：早起', '甲：早起', '乙：夜读']);
+    const row = rows()[0];
+    expect(editLeafLife(1, l.id, changeLife(l.delta.lifeDetails!, row,
+      { ...lifeDraft(row.detail!), topics: '', anchors: '新词、旧词' }))).toBe(true);
+    expect(l.delta.lifeDetails!.update).toEqual([{ id: a, topics: [], anchors: ['新词', '旧词'] }]);
+    for (const index of [2, 1, 0]) expect(editLeafLife(1, l.id, changeLife(l.delta.lifeDetails!, rows()[index], null))).toBe(true);
+    expect(l.delta.lifeDetails).toBeUndefined();
+    expect(memory.lifeDetails.map(d => [d.subject, d.text, d.tier])).toEqual([['丙', '后来的变化', 'active'], ['乙', '夜读', 'active']]);
+  });
+
+  it('同文补充按首次创建顺序合并，撤销本楼新增不会继续更改早期同文档案', () => {
+    const first = message({ lifeDetails: { add: [detail('甲', '早起'), detail('甲', '夜读')] } });
+    const [a, b] = deriveMemory([first]).lifeDetails.map(d => d.id);
+    const edit = message({ lifeDetails: { update: [{ id: a, text: '夜读' }] } });
+    const extra = message({ lifeDetails: { add: [{ subject: '甲', text: '夜读', topics: ['新主题'] }] } });
+    const chat = [first, edit, extra];
+    expect(deriveMemory(chat).lifeDetails.map(d => d.topics)).toEqual([['新主题'], ['饮食']]);
+    edit.extra!.bbs_leaf!.delta.lifeDetails!.remove = [a];
+    expect(deriveMemory(chat).lifeDetails[0]).toMatchObject({ id: b, topics: ['新主题'] });
+    extra.extra!.bbs_leaf!.delta.lifeDetails!.remove = [`detail:${extra.extra!.bbs_leaf!.id}#0`];
+    expect(deriveMemory(chat).lifeDetails[0]).toMatchObject({ id: b, topics: ['饮食'] });
+  });
+
+  it('拒绝跨聊天、换页、番外、原地改写和替换同 ID 的旧草稿', async () => {
+    const { captureField, lifeRows } = await import('@/components/floorMetadata');
+    const m = message({ lifeDetails: { add: [detail('甲')] } }), ctx = useChat([m]);
+    const leaf = m.extra!.bbs_leaf!;
+    const valid = captureField(0, leaf, lifeRows(leaf, '主角')[0]);
+    expect(valid()).toBe(true);
+    m.swipe_id = 1; expect(valid()).toBe(false); m.swipe_id = 0;
+    m.extra!.bbs_omit = true; expect(valid()).toBe(false); delete m.extra!.bbs_omit;
+    const old = ctx.chat;
+    ctx.chat = [m]; expect(valid()).toBe(false); ctx.chat = old;
+    m.extra!.bbs_leaf = { ...leaf }; expect(valid()).toBe(false); m.extra!.bbs_leaf = leaf;
+    leaf.delta.lifeDetails!.add![0].text = '另一份修改'; expect(valid()).toBe(false);
+  });
+
+  it('批量历史下只改标签和生活条目不重读正文、物品或重建其它派生对象', async () => {
+    const { editLeafLife, editLeafTags, getLeaf } = await import('./apply');
+    const { derivedMeta } = await import('./store');
+    const { changeTerm } = await import('@/components/floorMetadata');
+    const chat = Array.from({ length: 1500 }, (_, i) => message({ lifeDetails: { add: [{ subject: '甲', text: '合成记录' + i }] } }));
+    useChat(chat);
+    const leaves = derivedMeta.leaves, rev = derivedMeta.rev;
+    const read = vi.fn();
+    for (const m of chat) {
+      Object.defineProperty(m, 'mes', { get: read });
+      Object.defineProperty(getLeaf(m)!.delta, 'items', { get: read });
+    }
+    const l = getLeaf(chat[23])!, tags = changeTerm(undefined, 'hooks', -1, '期限');
+    expect(editLeafTags(23, l.id, tags)).toBe(true);
+    expect(editLeafLife(23, l.id, { add: [{ text: '已更正' }] })).toBe(true);
+    expect(editLeafLife(23, l.id, { add: [{ text: '已更正' }] })).toBe(true);
+    expect(memory.lifeDetails[23].text).toBe('已更正');
+    expect(derivedMeta.rev).toBe(rev + 2);
+    expect(derivedMeta.leaves).toBe(leaves);
+    expect(read).not.toHaveBeenCalled();
+  });
+});

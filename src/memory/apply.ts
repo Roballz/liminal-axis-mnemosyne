@@ -8,17 +8,17 @@ import { getContext, setMessageText, type STMessage } from '@/st/context';
 import { fmtItemLogInline } from './prompts';
 import { SceneNames, SceneReplay, sceneLocationKey, spatialPatch } from './sceneMap';
 import { applyItemFields } from './items';
-import { lifeDetailSubject, mergeLifeDetailsOp, sameLifeDetail } from './lifeDetails';
+import { lifeDetailSubject, mergeLifeDetailsOp, LifeReplay, type LifeHistory } from './lifeDetails';
 import { mergeProtagonistDelta } from './protagonist';
 import { applyNpcAffinity, cleanNpcAffinityLevel } from './npcRelations';
-import { memory, recomputeDerived, saveMemory, scheduleLeafFlush, publishOverview } from './store';
+import { memory, recomputeDerived, saveMemory, scheduleLeafFlush, publishOverview, publishLeafMetadata } from './store';
 import { readItemsTagText, writeItemLogTag, writeVarLogTag } from './timeTag';
 import { scheduleVectorIndex } from './vector';
 import { sameSourceSnapshot } from './source-snapshot';
 import { interruptRecallForSummary } from './vector/recall';
 import { invalidateRecallCache } from './vector/cache';
 import { createEmptyMemory } from './types';
-import type { BaibaiMemory, ItemDelta, ItemLogEntry, JsonValue, LeafExtra, LifeDetailAdd, LifeDetailUpdate, MemLifeDetail, MemNpc, MemPlan, MemScene, MemSummary, NpcAffinity, NpcDelta, NpcPresence, PlanResolveItem, PlanAdd, PlanUpdate, ProtagonistDelta, SceneDelta, SceneFocus, SceneOp, SceneReparent, StoredDelta, SummaryDelta, VarOp, VarTemplate, VarTier } from './types';
+import type { BaibaiMemory, ItemDelta, ItemLogEntry, JsonValue, LeafExtra, LifeDetailAdd, LifeDetailUpdate, MemNpc, MemPlan, MemScene, MemSummary, NpcAffinity, NpcDelta, NpcPresence, PlanResolveItem, PlanAdd, PlanUpdate, ProtagonistDelta, SceneDelta, SceneFocus, SceneOp, SceneReparent, StoredDelta, SummaryDelta, VarOp, VarTemplate, VarTier } from './types';
 
 // 供既有调用方继续从 apply 取在场类型;定义在 types.ts 与名册展示共用。
 export type { NpcPresence } from './types';
@@ -412,19 +412,6 @@ function cleanStoredDelta(raw: StoredDelta, seed = false): StoredDelta {
     if (Object.keys(plans).length) out.plans = plans;
   }
 
-  if (isRecord(raw.lifeDetails)) {
-    const lifeDetails: NonNullable<StoredDelta['lifeDetails']> = {};
-    const add = cleanLifeDetailAddList(raw.lifeDetails.add);
-    const update = cleanLifeDetailUpdateList(raw.lifeDetails.update);
-    const archive = cleanTextList(raw.lifeDetails.archive, ['id', 'ref', 'detailId']);
-    const remove = cleanTextList(raw.lifeDetails.remove, ['id', 'ref', 'detailId']);
-    if (add.length) lifeDetails.add = add;
-    if (update.length) lifeDetails.update = update;
-    if (archive.length) lifeDetails.archive = archive;
-    if (remove.length) lifeDetails.remove = remove;
-    if (Object.keys(lifeDetails).length) out.lifeDetails = lifeDetails;
-  }
-
   const varOps = finalizeVarOps(raw.varOps);
   if (varOps.length) out.varOps = varOps;
   return out;
@@ -445,10 +432,7 @@ export function planId(leafId: string, addIndex: number): string {
   return `plan:${leafId}#${addIndex}`;
 }
 
-/** 生活细节 id:产生它的叶子 id + 在该叶子 add 数组里的序号(与 planId 同构) */
-export function detailId(leafId: string, addIndex: number): string {
-  return `detail:${leafId}#${addIndex}`;
-}
+export { detailId } from './lifeDetails';
 
 /** 从一条 resolve 指令取稳定 plan id(兼容裸字符串旧数据) */
 export function resolveEntryId(r: PlanResolveItem): string {
@@ -1500,53 +1484,27 @@ function applyStoredDeltaTo(mem: BaibaiMemory, d: StoredDelta, leaf: { id: strin
     }
   }
 
-  // 生活小档案:add(去重)→ update → archive → remove。id 确定性:detail:${leafId}#序号,重放幂等
-  if (d.lifeDetails) {
-    (d.lifeDetails.add ?? []).forEach((add, i) => {
-      const text = add.text?.trim();
-      if (!text) return;
-      // 同人物的同规范化文本已存在 → 不产生重复行;但把新带的 topics/anchors/until 合并进既有条(补充信息不丢)
-      const dup = mem.lifeDetails.find(x => sameLifeDetail(x, add));
-      if (dup) {
-        if (add.topics?.length) dup.topics = add.topics.slice(0, 3);
-        if (add.anchors?.length) dup.anchors = add.anchors.slice(0, 5);
-        if (add.until?.trim()) dup.until = add.until.trim();
-        return;
-      }
-      mem.lifeDetails.push({
-        id: detailId(leaf.id, i),
-        subject: lifeDetailSubject(add),
-        text,
-        topics: (add.topics ?? []).slice(0, 3),
-        anchors: (add.anchors ?? []).slice(0, 5),
-        tier: 'active',
-        until: add.until?.trim() || undefined,
-        createdTime: logTime || undefined,
-        createdAt: t,
-      });
-    });
-    for (const upd of d.lifeDetails.update ?? []) {
-      const det = mem.lifeDetails.find(x => x.id === upd.id);
-      if (!det) continue;
-      if (upd.subject?.trim()) det.subject = upd.subject.trim();
-      if (upd.text?.trim()) det.text = upd.text.trim();
-      if (upd.topics) det.topics = upd.topics.slice(0, 3);
-      if (upd.anchors) det.anchors = upd.anchors.slice(0, 5);
-      if (upd.until !== undefined) det.until = upd.until.trim() || undefined; // 空串=清除时效
-      if (upd.tier) det.tier = upd.tier;
-    }
-    for (const id of d.lifeDetails.archive ?? []) {
-      const det = mem.lifeDetails.find(x => x.id === id);
-      if (det) det.tier = 'archive';
-    }
-    for (const id of d.lifeDetails.remove ?? []) {
-      const idx = mem.lifeDetails.findIndex(x => x.id === id);
-      if (idx >= 0) mem.lifeDetails.splice(idx, 1);
-    }
-  }
-
   // 自定义变量:按顺序把本楼路径命令施加到 JSON 状态
   if (d.varOps?.length) applyVarOps(mem.vars, d.varOps);
+}
+
+function replayLife(replay: LifeReplay, leaf: LeafExtra, time?: string) {
+  const raw = leaf.delta.lifeDetails;
+  if (!isRecord(raw)) return;
+  replay.apply(raw, {
+    add: cleanLifeDetailAddList(raw.add),
+    update: cleanLifeDetailUpdateList(raw.update),
+    archive: cleanTextList(raw.archive, ['id', 'ref', 'detailId']),
+    remove: cleanTextList(raw.remove, ['id', 'ref', 'detailId']),
+  }, leaf.id, leaf.createdAt, time ?? (optText(leaf.timeEnd) || optText(leaf.timeStart) || optText(leaf.timeLabel) || ''));
+}
+
+export function deriveLifeDetails(chat: STMessage[], history: LifeHistory) {
+  const replay = new LifeReplay(history);
+  for (const m of chat) {
+    if (!m?.extra?.bbs_omit && leafValid(m)) replayLife(replay, getLeaf(m)!);
+  }
+  return [...replay.rows.values()];
 }
 
 /**
@@ -1559,12 +1517,13 @@ export function deriveMemory(
   chat: STMessage[] | null,
   upToExclusive?: number,
   seed?: Record<string, JsonValue>,
+  history?: LifeHistory,
 ): Pick<BaibaiMemory, 'state' | 'protagonist' | 'items' | 'plans' | 'scenes' | 'sceneDrafts' | 'npcs' | 'itemLog' | 'lifeDetails' | 'vars'> {
   const mem = createEmptyMemory();
   // 变量从三层合并模板起算(无 chat 也返回初始状态);seed 时展开模板里的 ST 宏({{user}} 等)
   mem.vars = seed === undefined ? expandVarMacros(mergeTemplates(memory.varTemplates)) : deepCloneJson(seed);
   if (!chat) return { state: mem.state, protagonist: mem.protagonist, items: mem.items, plans: mem.plans, scenes: mem.scenes, sceneDrafts: mem.sceneDrafts, npcs: mem.npcs, itemLog: mem.itemLog, lifeDetails: mem.lifeDetails, vars: mem.vars };
-  const graph = new SceneReplay();
+  const graph = new SceneReplay(), life = new LifeReplay(history);
   const end = typeof upToExclusive === 'number' ? Math.min(upToExclusive, chat.length) : chat.length;
   for (let i = 0; i < end; i++) {
     if (chat[i]?.extra?.bbs_omit) continue; // 番外楼:不参与派生重放
@@ -1578,9 +1537,11 @@ export function deriveMemory(
         if (path.length && typeof draft?.text === 'string' && draft.text.trim()) mem.sceneDrafts.push({ path, text: draft.text });
       }
     }
+    replayLife(life, leaf, time);
     applyStoredDeltaTo(mem, leaf.delta, { id: leaf.id, createdAt: leaf.createdAt, time, seed: leaf.seed === true }, graph);
   }
   graph.finish();
+  mem.lifeDetails = [...life.rows.values()];
   // 只留最近若干条变动(注入/喂模型够用即可,省 token)
   if (mem.itemLog.length > ITEM_LOG_KEEP) mem.itemLog = mem.itemLog.slice(-ITEM_LOG_KEEP);
   return { state: mem.state, protagonist: mem.protagonist, items: mem.items, plans: mem.plans, scenes: mem.scenes, sceneDrafts: mem.sceneDrafts, npcs: mem.npcs, itemLog: mem.itemLog, lifeDetails: mem.lifeDetails, vars: mem.vars };
@@ -2358,7 +2319,7 @@ export function editLeafTags(index: number, expectedId: string, tags: SummaryTag
   return editLeafTagsBatch([{ index, expectedId, tags }]);
 }
 
-/** Validate the whole selection before changing anything; replay/flush/index once. */
+/** Validate the whole selection before changing anything, then publish/flush/index once. */
 export function editLeafTagsBatch(edits: { index: number; expectedId: string; tags: SummaryTags }[]): boolean {
   const chat = getContext()?.chat;
   if (!chat || !edits.length) return false;
@@ -2374,10 +2335,26 @@ export function editLeafTagsBatch(edits: { index: number; expectedId: string; ta
   }
   if (!changed) return true;
   interruptRecallForSummary(edits.length > 1 ? '批量写入' : '编辑');
-  recomputeDerived();
+  publishLeafMetadata(chat, 'tags');
   scheduleLeafFlush();
   invalidateRecallCache();
   scheduleVectorIndex();
+  return true;
+}
+
+// 生活档案不改正文旁注、旧时间标签、摘要来源或向量文档。
+export function editLeafLife(index: number, expectedId: string, next: NonNullable<StoredDelta['lifeDetails']>): boolean {
+  const chat = getContext()?.chat, message = chat?.[index], leaf = getLeaf(message);
+  if (!chat || !message || !leaf || leaf.id !== expectedId || message.extra?.bbs_omit || !leafValid(message)) return false;
+  if (sameSourceSnapshot(leaf.delta.lifeDetails, next)) return true;
+  const delta = { ...leaf.delta };
+  if (Object.keys(next).length) delta.lifeDetails = next;
+  else delete delta.lifeDetails;
+  leaf.delta = delta;
+  message.extra = { ...message.extra, bbs_leaf: leaf };
+  interruptRecallForSummary('编辑');
+  publishLeafMetadata(chat, 'life');
+  scheduleLeafFlush();
   return true;
 }
 

@@ -143,3 +143,83 @@ export function mergeLifeDetailsOp(
 
   return true;
 }
+
+export function detailId(leafId: string, addIndex: number): string {
+  return `detail:${leafId}#${addIndex}`;
+}
+
+// 只保存本次派生中实际更新、沉降或移除的行。旧楼不能借用之后才出现的人名或内容。
+export type LifeHistory = WeakMap<LifeDetailsDelta, Map<string, MemLifeDetail>>;
+const detailKey = (d: LifeDetailAdd) => JSON.stringify([lifeDetailSubject(d).toLowerCase(), normalizeLifeDetailText(d.text)]);
+
+/** 整体重放和只改生活档案共用。按 id 查更新，按人物和规范化文本查重复。 */
+export class LifeReplay {
+  readonly rows = new Map<string, MemLifeDetail>();
+  private matches = new Map<string, MemLifeDetail[]>();
+  private order = new Map<MemLifeDetail, number>();
+  constructor(private history?: LifeHistory) {}
+
+  // 更新可让两条不同记录变成同文，仍按原创建顺序向第一条合并。仅调整同文的小组。
+  private unlink(key: string, d: MemLifeDetail) {
+    const rows = this.matches.get(key)!;
+    if (rows.length === 1) this.matches.delete(key);
+    else rows.splice(rows.indexOf(d), 1);
+  }
+
+  apply(raw: LifeDetailsDelta, ops: LifeDetailsDelta, leafId: string, createdAt: number, time: string) {
+    const remember = (key: string, d: MemLifeDetail) => {
+      if (!this.history) return;
+      let records = this.history.get(raw);
+      if (!records) this.history.set(raw, records = new Map());
+      records.set(key, { ...d });
+    };
+    const removed = new Set(ops.remove);
+    ops.add?.forEach((add, i) => {
+      const id = detailId(leafId, i);
+      // 本楼已撤销的新增保留序号，但不能把主题、锚点或时效合并给更早的同文记录。
+      if (removed.has(id)) return;
+      const key = detailKey(add), dup = this.matches.get(key)?.[0];
+      if (dup) {
+        if (add.topics?.length) dup.topics = add.topics;
+        if (add.anchors?.length) dup.anchors = add.anchors;
+        if (add.until) dup.until = add.until;
+        return;
+      }
+      const d: MemLifeDetail = { id, subject: lifeDetailSubject(add), text: add.text,
+        topics: add.topics ?? [], anchors: add.anchors ?? [], tier: 'active', until: add.until,
+        createdTime: time || undefined, createdAt };
+      this.rows.set(id, d);
+      this.order.set(d, this.order.size);
+      this.matches.set(key, [d]);
+    });
+    ops.update?.forEach((patch, i) => {
+      const d = this.rows.get(patch.id);
+      if (!d) return;
+      const before = detailKey(d);
+      Object.assign(d, patch);
+      if (patch.until === '') d.until = undefined;
+      const after = detailKey(d);
+      if (before !== after) {
+        this.unlink(before, d);
+        const group = this.matches.get(after);
+        if (!group) this.matches.set(after, [d]);
+        else {
+          group.push(d);
+          group.sort((a, b) => this.order.get(a)! - this.order.get(b)!);
+        }
+      }
+      remember('update:' + i, d);
+    });
+    ops.archive?.forEach((id, i) => {
+      const d = this.rows.get(id);
+      if (d) { d.tier = 'archive'; remember('archive:' + i, d); }
+    });
+    ops.remove?.forEach((id, i) => {
+      const d = this.rows.get(id);
+      if (!d) return;
+      remember('remove:' + i, d);
+      this.rows.delete(id);
+      this.unlink(detailKey(d), d);
+    });
+  }
+}
