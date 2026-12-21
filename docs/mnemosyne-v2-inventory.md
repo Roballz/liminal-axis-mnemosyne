@@ -105,7 +105,7 @@
 
 ## D 模型输入、格式与返回审核
 
-**D01–D09 首版方向已确认**，详见[模型输入、填表与返回审核](mnemosyne-v2-generation.md)。填表包括摘要和所有记忆资料写入。按任务减少重复判断。[共用与 L0 默认提示词](mnemosyne-v2-prompts.md)已定稿，其余模块的提示词、字段和去留另议。
+**D01–D09 首版方向已确认**，详见[模型输入、填表与返回审核](mnemosyne-v2-generation.md)。填表包括摘要和所有记忆资料写入。按任务减少重复判断。[共用、L0、L1 与高层默认提示词](mnemosyne-v2-prompts.md)已定稿，其余模块的提示词、字段和去留另议。
 
 **[B 已定](mnemosyne-v2-floor-review.md#生活小档案的筛选与权限)**　日常单楼自动写入。按任务限制可写字段，校验本轮候选编号与版本。生活档案收紧准入，补充同一事实优先于新增。
 
@@ -123,7 +123,7 @@
 | D08 | 查看多次请求返回、待应用 JSON、恢复 AI 原文、编辑后再提交、成功只读 | **合并**　共用返回审阅界面，按任务校验提交。异常可手改或[只重填问题字段](mnemosyne-v2-summary.md#局部错误与补填)，已成功项不重复应用。 |
 | D09 | 成功后预览主要用于总结，L0 直接保存。确认上层后继续检查下一层 | **保留**　日常 L0 默认直存。成功预览可关闭或自选起始层级，支持 L1 起预览。确认生效后继续检查下一层。来源复核、人工保护与批量统一审核独立生效。 |
 
-**后续核对**　各模块沿用[13 组填表分工](mnemosyne-v2-generation.md#现有填表内容与简化方向)，逐项处理[日用矛盾与待删改项](mnemosyne-v2-generation.md#日用矛盾与待删改项)。L1 与高层总结另行讨论。
+**后续核对**　各模块沿用[13 组填表分工](mnemosyne-v2-generation.md#现有填表内容与简化方向)，逐项处理[日用矛盾与待删改项](mnemosyne-v2-generation.md#日用矛盾与待删改项)。L1 与高层按[总结消息顺序](mnemosyne-v2-generation.md#总结消息顺序)装入材料，逐项核对[旧版组装问题与回归用例](mnemosyne-v2-generation.md#旧版组装问题与回归用例)。
 
 源码与用例　[prompts.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/prompts.ts) · [timeTag.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/timeTag.ts) · [json.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/json.ts) · [summary-response.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/summary-response.ts) · [SummaryResponsePanel.vue](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/components/SummaryResponsePanel.vue) · [JsonResponseReview.vue](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/components/JsonResponseReview.vue) · [prompts.test.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/prompts.test.ts) · [settings/index.vue](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/pages/settings/index.vue)
 
@@ -423,7 +423,7 @@ Mnemosyne 新增。依赖表定义、主键、当前分支、正文来源、表�
 
 **[C 已定](mnemosyne-v2-summary.md#分批与写入间隔)**　沿用可调的每批字数和楼数。资料写入可独立设间隔或跟随分批区间。支持[多套时间规则及试读](mnemosyne-v2-summary.md#多套规则逐楼识别)。
 
-**[D 已定方向](mnemosyne-v2-generation.md)**　分块预设、消息角色、实际发送预览、按用途清洗及预览起始层级接入设置。去除预填充和强制检查块，保留自定义破限。
+**[D 已定方向](mnemosyne-v2-generation.md)**　分块预设、消息角色、实际发送预览、按用途清洗及预览起始层级接入设置。L1 单独设置字数，L2 及以上可分别调整参考百分比上下限。去除预填充和强制检查块，保留自定义破限。
 
 | 编号 | 日用现状 | v2 建议与理由 |
 | --- | --- | --- |
@@ -484,7 +484,7 @@ Mnemosyne 新增。依赖表定义、主键、当前分支、正文来源、表�
 
 | 项目 | 固定版本所见 | 讨论时别混用 |
 | --- | --- | --- |
-| [提示词档位](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/prompts.ts) | 详细 L0 为 400–900 字、L1 为 800–1,000 字；精简分别为 80–150、150–300 字。更高层内置上限在两档分别按输入的 50% 和 40% 计算 | 以上为日用旧值。v2 的 [L0 默认目标和高层个人配置](mnemosyne-v2-summary.md#l0-正文与高层压缩)分开记录，模板目标、实际输出和合并条数分别控制。 |
+| [提示词档位](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/prompts.ts) | 详细 L0 为 400–900 字、L1 为 800–1,000 字；精简分别为 80–150、150–300 字。更高层内置上限在两档分别按输入的 50% 和 40% 计算 | 以上为日用旧值。v2 按[各层篇幅和窗口](mnemosyne-v2-summary.md#总结篇幅与合并窗口)分开设置。L2 及以上默认按下级正文总字数的 30%–45% 换算参考范围，模板目标、实际输出和合并条数分别核对。 |
 | [摘要设置](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/api/settings.ts)与[设置界面](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/pages/settings/index.vue) | 模板编辑入口包括摘要、总结、二次总结、事件概要、最新进展、附加提示和时间标签。单楼及批量与上层预填充路径不同 | 按 D06 移除预填充及强制检查块，设置页和发送结果要逐任务核对。 |
 | [召回默认值](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/api/settings.ts) | 向量、本地、送重排各 20，原文最多 2，本地摘要补位 2，RRF 补位 0，主配额总数 5，起召 30 个 AI 楼 | 用户改过的值优先。主配额不等于最终所有附加内容之和。 |
 | [事件材料](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/mnemosyne/event-settings.ts)与[补表材料](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/mnemosyne/table-backfill.ts) | 事件分批估算 token，表格按字符。事件概要和最新进展各有输出限制 | 累计成员数、每次材料量和每轮注入量分别计算。不能从分批提示词推断硬性的事件链容量。 |
