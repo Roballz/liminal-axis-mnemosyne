@@ -1,6 +1,6 @@
 # Mnemosyne v2 · 模型输入、填表与返回审核
 
-2026-12-21 · [功能盘点 D01–D09](mnemosyne-v2-inventory.md#d-模型输入格式与返回审核)的首版设计。配合 [B 楼层审核](mnemosyne-v2-floor-review.md)和 [C 摘要与修订](mnemosyne-v2-summary.md)阅读。本文确定任务边界和分工，列出待改的日用行为。各模块的最终字段名、提示词、界面和存储结构留到对应模块讨论。尚未实现或迁移。
+2026-12-21 · [功能盘点 D01–D09](mnemosyne-v2-inventory.md#d-模型输入格式与返回审核)的首版设计。配合 [B 楼层审核](mnemosyne-v2-floor-review.md)和 [C 摘要与修订](mnemosyne-v2-summary.md)阅读。本文确定任务边界和分工，列出待改的日用行为。[共用与 L0 默认提示词](mnemosyne-v2-prompts.md)已定稿。其余模块的字段名、提示词、界面和存储结构留到对应模块讨论。尚未实现或迁移。
 
 **填表**指将摘要、标签、人物、物品、地点、计划、表格等写入记忆库的全部工作。典型输入约 16–20 万 token。优先减少模型同时要做的判断、重复核对和格式转换，给摘要正文留下注意力。允许保留有助理解的长上下文。日常单楼默认一次请求，先写摘要，再给出标签和实际变化，不增加一次模型分类或全量复核。
 
@@ -27,6 +27,7 @@
 
 ## 分块编辑和实际发送
 
+共用事实规则和 L0 写法各占一个编辑窗口，正文与正反例见[默认提示词](mnemosyne-v2-prompts.md)。按[组装与编辑边界](mnemosyne-v2-prompts.md#组装与编辑边界)分开可改文案和程序控制。自定义块替换默认值，不能同时追加两份。
 - **D01**　单楼、批量、合并、修订等按任务管理预设。可逐块编辑、启停、自由排序及选择消息角色，保留用户模板、详尽程度、恢复默认与必要的[新版宏](mnemosyne-v2-design.md#正文标签与宏)。让用户看见自定义内容、动态材料与程序生成的格式约束。顺序和消息角色不改变原文发言者、来源权限或可写范围。
 - **D02**　保留角色卡、玩家设定、激活世界书、整本或按条目名及正则排除、可选模板渲染。预览按真实发送顺序列出角色、展开结果、入选或排除原因、空块与重复内容。共用本次读取结果，预览不重复扫描或发送。设置、旧资料和个人修改要求各自标明用途。
 - **D03**　程序先确定任务、截止位置和允许写入的目标，再组装材料与唯一一份输出要求。只读参考与本次处理区间分清。按需求给出变动所需的旧值，保留新事实入口，不能靠关键词命中决定某类变化能否上报。高层只压缩选中来源，独立事件整理、补表和局部重填使用各自的返回范围。
@@ -67,12 +68,13 @@
 
 ## 日用矛盾与待删改项
 
-基线为 [v1.4.92](https://github.com/Roballz/liminal-axis-mnemosyne/tree/1b46d7eb972d9874ba8029b60c6c131c5189c76d)。以下供各模块重写提示词与校验时逐项核对，不在本轮定稿提示词。
+基线为 [v1.4.92](https://github.com/Roballz/liminal-axis-mnemosyne/tree/1b46d7eb972d9874ba8029b60c6c131c5189c76d)。以下对照日用实现与重构方向。共用与 L0 按定稿执行，其他模块仍需逐项核对。
 
 | 代码中可见的冲突或负担 | 后续处理 |
 | --- | --- |
 | [单楼取材](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/engine.ts#L1139-L1152)和[批量取材](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/engine.ts#L1516-L1523)本就能包含前置未覆盖的玩家消息，[渲染](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/engine.ts#L106-L131)也标发言方。召回时能展开哪些正文是另一层规则 | C、M、O 分开核对模型实际输入、已发生事实和可召回原文。不要按召回结果反推摘要模型看不到 User |
-| [跨楼规则](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/prompts.ts#L423-L435)已有承接要求，但只提示回看前情末尾，且限制少量原话。[时间规则](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/prompts.ts#L352-L358)还要求改写台词内的相对时间 | C 提供上轮原文。关键引语保留原字，叙述在引号外补可靠日期。转述不用引号 |
+| [跨楼规则](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/prompts.ts#L423-L435)已有承接要求，但只提示回看前情末尾，且限制少量原话。[时间规则](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/prompts.ts#L352-L358)还要求改写台词内的相对时间 | C 提供上轮原文。保留关键原话，转述不用引号。程序提供[逐轮时间参照](mnemosyne-v2-prompts.md#逐轮时间参照)，在引号外补可靠日期，不追加缺失精度的说明 |
+| [日用写法](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/prompts.ts#L423-L443)禁止文学修饰，[篇幅规则](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/prompts.ts#L401-L405)却把修饰列为优先压缩项 | 统一由共用规则禁止修饰性文字、比喻和同义复述。L0 只安排其余内容的保留和精简次序 |
 | [单楼模板](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/prompts.ts#L665-L675)缺一端仍索要两端，[批量模板](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/prompts.ts#L588-L615)逐楼索要时间 | C、Q 单楼与批量共用逐端提取，仅给出缺项。时间栏由用户维护 |
 | [单楼](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/engine.ts#L1360-L1374)与[批量](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/engine.ts#L1553-L1568)会组装检查或预填充材料，[检查清单](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/prompts.ts#L1454-L1462)还要求遍历名册 | D、Q 删掉强制检查及预填充路径。共用一份规则来源，删默认模板、额外系统块与示例中的重复要求 |
 | [只改摘要](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/engine.ts#L1303-L1337)仍从普通上下文开始，末尾追加限写要求。[共用表协议](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/mnemosyne/tables.ts#L431-L441)要求保留摘要、人物等，[独立补表](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/mnemosyne/table-backfill.ts#L191-L200)却再要求只回表格 | C、J 先区分任务再组装，只复用字段定义和校验。批量的表格净变动与逐楼结果分开 |

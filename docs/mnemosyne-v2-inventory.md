@@ -105,7 +105,7 @@
 
 ## D 模型输入、格式与返回审核
 
-**D01–D09 首版方向已确认**，详见[模型输入、填表与返回审核](mnemosyne-v2-generation.md)。填表包括摘要和所有记忆资料写入。按任务减少重复判断，具体字段、提示词和模块去留另议。
+**D01–D09 首版方向已确认**，详见[模型输入、填表与返回审核](mnemosyne-v2-generation.md)。填表包括摘要和所有记忆资料写入。按任务减少重复判断。[共用与 L0 默认提示词](mnemosyne-v2-prompts.md)已定稿，其余模块的提示词、字段和去留另议。
 
 **[B 已定](mnemosyne-v2-floor-review.md#生活小档案的筛选与权限)**　日常单楼自动写入。按任务限制可写字段，校验本轮候选编号与版本。生活档案收紧准入，补充同一事实优先于新增。
 
@@ -123,7 +123,7 @@
 | D08 | 查看多次请求返回、待应用 JSON、恢复 AI 原文、编辑后再提交、成功只读 | **合并**　共用返回审阅界面，按任务校验提交。异常可手改或[只重填问题字段](mnemosyne-v2-summary.md#局部错误与补填)，已成功项不重复应用。 |
 | D09 | 成功后预览主要用于总结，L0 直接保存。确认上层后继续检查下一层 | **保留**　日常 L0 默认直存。成功预览可关闭或自选起始层级，支持 L1 起预览。确认生效后继续检查下一层。来源复核、人工保护与批量统一审核独立生效。 |
 
-**后续核对**　各模块沿用[13 组填表分工](mnemosyne-v2-generation.md#现有填表内容与简化方向)，逐项处理[日用矛盾与待删改项](mnemosyne-v2-generation.md#日用矛盾与待删改项)。不在 D 定稿全量提示词。
+**后续核对**　各模块沿用[13 组填表分工](mnemosyne-v2-generation.md#现有填表内容与简化方向)，逐项处理[日用矛盾与待删改项](mnemosyne-v2-generation.md#日用矛盾与待删改项)。L1 与高层总结另行讨论。
 
 源码与用例　[prompts.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/prompts.ts) · [timeTag.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/timeTag.ts) · [json.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/json.ts) · [summary-response.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/summary-response.ts) · [SummaryResponsePanel.vue](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/components/SummaryResponsePanel.vue) · [JsonResponseReview.vue](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/components/JsonResponseReview.vue) · [prompts.test.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/prompts.test.ts) · [settings/index.vue](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/pages/settings/index.vue)
 
