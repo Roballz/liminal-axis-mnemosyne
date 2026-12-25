@@ -1,10 +1,10 @@
 # Mnemosyne v2 · 剧情档案
 
-2026-12-25 · [第三阶段 I](mnemosyne-v2-inventory.md#i-剧情档案)分组及 I-B、I-C 已确认的设计。I-A 仍在盘点。配套[完整正文与归档提示词](mnemosyne-v2-story-prompts.md)。尚未实现、迁移或验证真机效果。
+2026-12-25 · [第三阶段 I](mnemosyne-v2-inventory.md#i-剧情档案)三组的已确认设计。配套[完整正文与归档提示词](mnemosyne-v2-story-prompts.md)。尚未实现、迁移或验证真机效果。
 
 ## I-A 事件链与概要
 
-[原有 I01–I11](mnemosyne-v2-inventory.md#i-a-事件链与概要)管理事件成员、楼层来源、进展与概要。沿用 [D 的输入和写入分工](mnemosyne-v2-generation.md)，日常摘要可关联已有事件，整理概要是独立任务。可选启用正文模型的建链、命名、改名及关联 S 建议，分开显示依据。人工确认方式、成员回补和概要更新留 I-A 盘点。
+[事件链与概要](mnemosyne-v2-events.md)覆盖 [I01–I11](mnemosyne-v2-inventory.md#i-a-事件链与概要)。正文可提议建链、改名和关联 S，由用户确认。L0 关联已有链，对每条有推进或揭露的链随楼记一句，提及只挂成员。概要独立整理，命中后展开完整有效稿。支持独立召回，算法留 M。详见[提示词与简化 JSON](mnemosyne-v2-event-prompts.md)。
 
 ## I-B 隐秘与伏笔档案
 
