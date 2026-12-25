@@ -1,8 +1,8 @@
 # Mnemosyne v2 · 日用功能盘点与取舍建议
 
-2026-12-24 更新 · 讨论版。日用基线 [v1.4.92 · 1b46d7e](https://github.com/Roballz/liminal-axis-mnemosyne/tree/1b46d7eb972d9874ba8029b60c6c131c5189c76d)（`work/daily-memory-mvp-baibai`）。本表以该提交的代码为准，不用旧说明推断当前行为。日用现状中的数值为代码常量或出厂默认值，个人配置与 v2 新默认值另行标明。
+2026-12-25 更新 · 讨论版。日用基线 [v1.4.92 · 1b46d7e](https://github.com/Roballz/liminal-axis-mnemosyne/tree/1b46d7eb972d9874ba8029b60c6c131c5189c76d)（`work/daily-memory-mvp-baibai`）。本表以该提交的代码为准，不用旧说明推断当前行为。日用现状中的数值为代码常量或出厂默认值，个人配置与 v2 新默认值另行标明。
 
-**先读[首版设计共识](mnemosyne-v2-design.md)。** 已确定世界地图双入口、生活小档案集中管理及个人视图、摘要三视图沿用既有压缩。2026-12-21 已确认 [B 楼层审核与批量修订](mnemosyne-v2-floor-review.md)、[C 摘要、合并与批量修订](mnemosyne-v2-summary.md)和 [D 模型输入、填表与返回审核](mnemosyne-v2-generation.md)。2026-12-22 已确认 [O 本机档案、分支与原文修订](mnemosyne-v2-archive.md)、[N 前情、状态与正文生成保护](mnemosyne-v2-injection.md)和 [E 人物名册与生活小档案](mnemosyne-v2-characters.md)。2026-12-24 已确认 [F 地点目录、空间关系与地图](mnemosyne-v2-map.md)和 [G 物品](mnemosyne-v2-items.md)。另已确认[物品正文旁注、时间标签与宏的取舍](mnemosyne-v2-design.md#正文标签与宏)。其他模块内标为已定的内容只约束所列范围，其余取舍仍待讨论。没有删除日用功能，也没有读取私人档案或调用模型。
+**先读[首版设计共识](mnemosyne-v2-design.md)。** 已确定世界地图双入口、生活小档案集中管理及个人视图、摘要三视图沿用既有压缩。2026-12-21 已确认 [B 楼层审核与批量修订](mnemosyne-v2-floor-review.md)、[C 摘要、合并与批量修订](mnemosyne-v2-summary.md)和 [D 模型输入、填表与返回审核](mnemosyne-v2-generation.md)。2026-12-22 已确认 [O 本机档案、分支与原文修订](mnemosyne-v2-archive.md)、[N 前情、状态与正文生成保护](mnemosyne-v2-injection.md)和 [E 人物名册与生活小档案](mnemosyne-v2-characters.md)。2026-12-24 已确认 [F 地点目录、空间关系与地图](mnemosyne-v2-map.md)和 [G 物品](mnemosyne-v2-items.md)。另已确认[物品正文旁注、时间标签与宏的取舍](mnemosyne-v2-design.md#正文标签与宏)。2026-12-25 确认 [I 剧情档案的分组及 I-B、I-C 阶段方案](mnemosyne-v2-story.md)。其他模块内标为已定的内容只约束所列范围，其余取舍仍待讨论。没有删除日用功能，也没有读取私人档案或调用模型。
 
 ## 用这份清单做决定
 
@@ -28,7 +28,7 @@
 | [C 摘要、合并与浏览](#c-摘要合并与浏览) | 11 | [D 模型输入、格式与返回审核](#d-模型输入格式与返回审核) | 9 |
 | [E 人物名册与生活小档案](#e-人物名册与生活小档案) | 9 | [F 地点目录、空间关系与地图](#f-地点目录空间关系与地图) | 8 |
 | [G 物品](#g-物品) | 5 | [H 局势、计划、悬念与伏笔](#h-局势计划悬念与伏笔) | 4 |
-| [I 事件链与事件概要](#i-事件链与事件概要) | 11 | [J 自定义表格与批量补表](#j-自定义表格与批量补表) | 9 |
+| [I 剧情档案](#i-剧情档案) | 11 | [J 自定义表格与批量补表](#j-自定义表格与批量补表) | 9 |
 | [K 变量与结构化状态](#k-变量与结构化状态) | 4 | [L 额外知识库](#l-额外知识库) | 5 |
 | [M 索引、召回、重排与详情](#m-索引召回重排与详情) | 17 | [N 前情、状态与正文生成保护](#n-前情状态与正文生成保护) | 7 |
 | [O 本机档案、分支和原文修订](#o-本机档案分支和原文修订) | 12 | [P 备份、恢复与空间维护](#p-备份恢复与空间维护) | 9 |
@@ -227,7 +227,15 @@
 
 源码与用例　[summary/index.vue](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/pages/summary/index.vue) · [plan-write.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/plan-write.ts) · [limits.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/limits.ts) · [apply.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/apply.ts) · [inject.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/inject.ts) · [types.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/types.ts)
 
-## I 事件链与事件概要
+## I 剧情档案
+
+2026-12-25 确认分为三组。原表 11 项保留在 I-A，I-B、I-C 是新增设计，不计入上方日用盘点数。
+
+- **I-A 事件链与概要**　沿用 I01–I11。建链、命名、成员与概要的分工继续讨论。
+- **[I-B 隐秘与伏笔档案](mnemosyne-v2-story.md#i-b-隐秘与伏笔档案)**　活跃档案 S、封存档案 F、认知差与伏笔，和事件链可多对多关联。
+- **[I-C 滚动记录与归档工作流](mnemosyne-v2-story.md#i-c-滚动记录与归档工作流)**　滚动便签、三种收束方式、补丁定位、同楼审核与写入。其他类别的接入范围[待讨论](mnemosyne-v2-story.md#待讨论的边界)。
+
+### I-A 事件链与概要
 
 主要为 Mnemosyne 新增。依赖有效 L0、事件成员、分支截止、摘要通道、归档状态和召回预算。
 
@@ -521,5 +529,5 @@ Mnemosyne 新增。依赖表定义、主键、当前分支、正文来源、表�
 
 1. **第一阶段已盘完。** B 楼层审核、C 摘要与合并、D 模型输入与填表、O 档案与分支、N 前情与正文生成保护的首版需求已定。
 2. **第二阶段已盘完，共 22 项。** [E 人物名册与生活小档案](mnemosyne-v2-characters.md)（9 项）、[F 地点目录、空间关系与地图](mnemosyne-v2-map.md)（8 项）、[G 物品](mnemosyne-v2-items.md)（5 项）首版需求已定。
-3. **第三阶段讨论剧情与资料管理，共 33 项。** 依次盘 [H 局势、计划、悬念与伏笔](#h-局势计划悬念与伏笔)（4 项）、[I 事件链与事件概要](#i-事件链与事件概要)（11 项）、[J 自定义表格与批量补表](#j-自定义表格与批量补表)（9 项）、[K 变量与结构化状态](#k-变量与结构化状态)（4 项）和 [L 额外知识库](#l-额外知识库)（5 项）。逐项决定自动写入、人工维护和模型可见范围，核对跨入口的一致性。
+3. **第三阶段讨论剧情与资料管理，原盘点共 33 项。** 依次盘 [H 局势、计划、悬念与伏笔](#h-局势计划悬念与伏笔)（4 项）、[I 剧情档案](#i-剧情档案)（I-A 原 11 项，另有 I-B 和 I-C）、[J 自定义表格与批量补表](#j-自定义表格与批量补表)（9 项）、[K 变量与结构化状态](#k-变量与结构化状态)（4 项）和 [L 额外知识库](#l-额外知识库)（5 项）。逐项决定自动写入、人工维护和模型可见范围，核对跨入口的一致性。
 4. **最后对齐运行和迁移边界。** 核对 M、P、Q、R，确认能安全退出的旧依赖，最后回到 A，依据各模块实际高频操作安排全局入口和手机原型。全文检索、阶段与大事件、按时间触发压缩仍留后续讨论。
