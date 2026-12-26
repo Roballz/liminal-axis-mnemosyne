@@ -64,3 +64,26 @@ test('cold or stale archives report the read-only archive blocker without initia
   await openMemberships(); expect(membershipSession.value).toBeNull(); expect(membershipUi.loading).toBe(false);
   expect(mocks.toast).toHaveBeenCalledWith(expect.stringContaining('已归档'), 'warning');
 });
+
+test('chain actions pin the opened chain, reuse the verified projection, and refresh once for a double submit', async () => {
+  const { saveMemberships } = await import('./event-memberships');
+  const { capture } = await import('./canonical');
+  const { Transaction } = await import('./db');
+  const memories = data.view.memories.map(m => m.id);
+  const eventId = (await saveMemberships(data.lib, data.view, { mode:'add', memories, eventIds:[], newTitle:'原链' })).created!;
+  const view = await capture(data.lib, data.branch.id);
+  mocks.read.mockResolvedValue({ view, lib:data.lib, host:mocks.host, generation:0 });
+  await openMemberships({eventId, manage:true});
+  expect(membershipSession.value?.mode).toBe('manage');
+  const get = vi.spyOn(Transaction.prototype, 'get');
+  try {
+    const request = { mode:'split' as const, memories, eventIds:[], sourceIds:[eventId], newTitle:'新链' };
+    expect(await commitMembershipSelection({...request,sourceIds:['其他链']})).toBe(false);
+    const pending = commitMembershipSelection(request);
+    expect(await commitMembershipSelection(request)).toBe(false);expect(await pending).toBe(true);
+    expect(mocks.refresh).toHaveBeenCalledTimes(1);
+    expect(mocks.read).toHaveBeenCalledTimes(1);
+    expect(get.mock.calls.filter(([store]) => ['source_bodies','source_revisions','memory_revisions','history_snapshots'].includes(store))).toHaveLength(0);
+    expect(membershipSession.value).toBeNull();
+  } finally { get.mockRestore(); }
+});

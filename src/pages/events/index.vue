@@ -323,6 +323,10 @@ async function refresh() {
     if (!valid || host !== hostVersion() || generation !== dailyState.generation) { reloadQueued = true; return; }
     viewHost = host; viewGeneration = generation;
     view.value = captured;
+    for (const { chain, members } of data.cards) {
+      const page = pages.value[chain.id];
+      if (page && page * 10 >= members.length) pages.value[chain.id] = Math.max(0, Math.ceil(members.length / 10) - 1);
+    }
     cards.value = data.cards;
     storedCount.value = data.storedCount;
     scope = observed;
@@ -694,6 +698,9 @@ onBeforeUnmount(() => {
       </label>
       <p class="mn-pre"><strong>最新进展：</strong>{{ card.meta.latestProgress ? [card.meta.latestProgress.time, card.meta.latestProgress.text].filter(Boolean).join(' · ') : card.meta.latestProgress === null ? '暂无明确进展' : '尚未填写，可在编辑中补充' }}</p>
       <hr />
+      <button class="mn-manage-members" type="button"
+        :disabled="busy || loading || jobState.busy || manualEventState.busy || membershipUi.loading"
+        @click="openMemberships({ eventId: card.chain.id, manage: true })">批量管理成员</button>
       <details :open="!!expandedHistory[card.chain.id]" @toggle="setExpanded($event, expandedHistory, card.chain.id)">
         <summary>
           <strong><u>完整追加史</u></strong>
@@ -1019,6 +1026,11 @@ onBeforeUnmount(() => {
   height: 1px;
   background: linear-gradient(to right, var(--bbs-line-strong), transparent);
   margin: 12px 0;
+}
+.mn-manage-members {
+  width: 100%;
+  margin-bottom: 10px;
+  min-height: 36px;
 }
 .mn-member-preview {
   display: -webkit-box;

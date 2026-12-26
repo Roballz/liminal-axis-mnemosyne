@@ -41,6 +41,7 @@ export async function currentEventCache(lib: Library, tx: Transaction, view: Cap
         prior.selection !== view.selection.id || prior.cutoff !== view.cutoff ||
         !sourceNeutralChanges(lib.changes, prior.version, prior.branch, branch)) return empty(lib, view, branch);
     const entries = lib.changes.since(prior.version)!;
+    if (entries.some(entry => entry.eventsTruncated)) return empty(lib, view, branch);
     const next: CurrentEventCache = { ...prior, branch, version: lib.changes.version,
         rows: new Map(prior.rows), families: new Map(prior.families) };
     const selected = new Map(view.memories.map(memory => [memory.id, memory]));

@@ -4,7 +4,7 @@ import { cleanBody, splitTimeLabel } from '@/memory/timeTag';
 import type { EventHint } from '@/memory/contextTags';
 import { sourceContent, sourceRefMatches, sourceRefsMatch } from './source-equivalence';
 import { parseStrictJson } from './json';
-import { Library } from './db';
+import { Library, request, type Transaction } from './db';
 import { snapshotRefs, statuses, capture, current, sameNarrativeRevision } from './canonical';
 import { snapshotVariants } from './current-body';
 import { summaryDependencies } from './summary-applicability';
@@ -689,6 +689,21 @@ export async function resolveEventReceipt(lib: Library, view: CapturedView, rece
     });
 }
 
+/** After checking the live branch and chain, drop only the owned records. A
+ * merge retains processing receipts: those summaries are still processed. */
+export async function deleteEventRows(tx: Transaction, eventId: string) {
+    for (const store of ['event_revisions', 'event_memberships', 'event_progress'] as const) {
+        // tx.delete already reads the old evidence. Only fetch keys here,
+        // without decoding all historical overviews a second time.
+        const ids = await request(tx.native.objectStore(store).index('owner').getAllKeys(eventId));
+        for (const id of ids) {
+            check(typeof id === 'string', '事件记录标识无效');
+            await tx.delete(store, id);
+        }
+    }
+    await tx.delete('event_chains', eventId);
+}
+
 /** Explicit user deletion: scoped transaction removes this chain, never source memories. */
 export async function deleteEvent(lib: Library, view: CapturedView, eventId: string, guard: () => boolean = () => true) {
     await lib.transaction(['branches', 'event_chains', 'event_revisions', 'event_memberships', 'event_progress', 'event_processing_receipts'], 'readwrite', async tx => {
@@ -696,13 +711,11 @@ export async function deleteEvent(lib: Library, view: CapturedView, eventId: str
         const chain = await tx.get<EventChain>('event_chains', eventId);
         check(guard() && branch && branch.epoch === view.branch.epoch && chain?.branch === branch.id, '事件已改变，请刷新');
         const operations = new Set((await tx.all<Progress>('event_progress', 'owner', eventId)).map(p => p.operation));
-        for (const store of ['event_revisions', 'event_memberships', 'event_progress'] as const)
-            for (const record of await tx.all(store, 'owner', eventId)) await tx.delete(store, record.id);
+        await deleteEventRows(tx, eventId);
         for (const receipt of await tx.all<EventReceipt>('event_processing_receipts', 'branch', branch.id)) {
             const output = receipt.output as EventOutput;
             if (operations.has(receipt.id) || output?.events?.some(e => e.event_id === eventId)) await tx.delete('event_processing_receipts', receipt.id);
         }
-        await tx.delete('event_chains', eventId);
         branch.epoch++;
         await tx.put('branches', branch);
     });

@@ -846,6 +846,8 @@ interface BuildArgs {
   lifeDetails: MemLifeDetail[];
   /** 现有物品名列表 */
   items: ItemDelta[];
+  /** 重摘旧楼也遵守物品页当前的可见性，不从当前物品取任何描述或数量。 */
+  itemVisibility?: readonly Pick<ItemDelta, 'name' | 'hidden'>[];
   /** 近期物品变动日志(已结算的账,防重复结算用) */
   itemLog: ItemLogEntry[];
   /** 已知地点(完整路径 + 描述,供 AI 复用命名、防重复记录、判断 reparent) */
@@ -1196,6 +1198,16 @@ export function buildSummaryPrompt(a: BuildArgs) {
   const summaryWords = currentVerbosity().summaryWords;
   const varsEnabled = hasVars(a);
   const varsBlock = renderVarsState(a.varsState);
+  // Use the same name identity as itemId. Keep this out of fmtItems: the
+  // narrative model still has its own keyword-triggered visibility policy.
+  const hidden = new Set<string>();
+  for (const item of a.items) if (item.hidden) hidden.add(item.name.trim().toLowerCase());
+  for (const item of a.itemVisibility ?? []) {
+    const key = item.name.trim().toLowerCase();
+    if (item.hidden) hidden.add(key);
+    else hidden.delete(key);
+  }
+  const visible = (item: { name: string }) => !hidden.has(item.name.trim().toLowerCase());
   const macros = {
     user: a.user || '主角',
     char: a.char || '角色',
@@ -1203,8 +1215,8 @@ export function buildSummaryPrompt(a: BuildArgs) {
     state_time: a.time || '(未知)',
     state_location: a.location || '(未知)',
     protagonist_block: fmtProtagonist(a.protagonist),
-    items_block: fmtItems(a.items),
-    itemlog_block: fmtItemLog(a.itemLog),
+    items_block: fmtItems(hidden.size ? a.items.filter(visible) : a.items),
+    itemlog_block: fmtItemLog(hidden.size ? a.itemLog.filter(visible) : a.itemLog),
     scenes_block: fmtScenes(a.scenes),
     npcs_block: fmtNpcs(a.npcs),
     plans_block: fmtPlans(a.openPlans),

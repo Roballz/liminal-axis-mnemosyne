@@ -26,7 +26,7 @@ async function probe(kind: Scenario) {
   let lib = { name: 'first-library' };
   const cached = kind === 'cached' || kind === 'published-cache' || kind.startsWith('cached-');
   const delayed = ['burst', 'scope-change', 'unmount', 'cached-burst', 'cached-scope-change', 'cached-library-change', 'cached-unmount'].includes(kind);
-  const rows = (view: any) => ({ cards: [{ title: kind === 'cached-library-change' ? `${view.id}:${view.library}` :
+  const rows = (view: any) => ({ cards: [{ chain: { id: 'shrunk' }, members: Array(12), title: kind === 'cached-library-change' ? `${view.id}:${view.library}` :
     kind === 'cached-burst' ? `${view.id}:${view.revision}` : view.id }], storedCount: 1 });
   const project = async (data: ReturnType<typeof rows>) => {
     projections++; active++; maxConcurrent = Math.max(maxConcurrent, active);
@@ -55,11 +55,11 @@ async function probe(kind: Scenario) {
     const { watch, ref } = Vue;
     const { busy, loading, error, view, cards, storedCount, dailyState, hostScope, hostVersion, activeLibrary, syncDaily, syncedEventProjection, eventViewIssues, eventView, dailyCurrent } = deps;
     let viewHost = '', viewGeneration = 0, teardown;
-    const pages = ref({}), expandedCards = ref({}), expandedHistory = ref({}), expandedMembers = ref({});
+    const pages = ref({ shrunk: 2 }), expandedCards = ref({}), expandedHistory = ref({}), expandedMembers = ref({});
     const notice = ref(''), editing = ref(false), removing = ref(null), resyncPlan = ref(null), archiveMenu = ref(null), archiveMode = ref(false);
     const resetRewrite = () => {}, cancelPress = () => {}, onBeforeUnmount = (fn) => { teardown = fn; };
     ${script}
-    return { queueRefresh, teardown: () => teardown() };
+    return { pages, queueRefresh, teardown: () => teardown() };
   `);
   const effect = Vue.effectScope();
   const queue = effect.run(() => factory(Vue, deps))!;
@@ -78,6 +78,7 @@ async function probe(kind: Scenario) {
     await new Promise(done => setTimeout(done, 0)); await flush();
     expect({ reads, projections, syncs }).toEqual(settled);
     expect(refs.error.value).toBe('');
+    if (refs.cards.value.length && !kind.endsWith('scope-change')) expect(queue.pages.value.shrunk).toBe(1);
     expect(maxConcurrent).toBe(1);
     return { syncs, reads, view: refs.view.value?.id ?? null, cards: refs.cards.value.map(card => card.title) };
   } finally { queue.teardown(); effect.stop(); }

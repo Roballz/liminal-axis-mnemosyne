@@ -1260,6 +1260,7 @@ async function floorSummaryContext(chat: STMessage[], aiFloor: number, targets: 
     lifeDetails: stateBefore.lifeDetails,
     protagonist: stateBefore.protagonist,
     items: stateBefore.items,
+    itemVisibility: memory.items,
     itemLog: stateBefore.itemLog,
     scenes: stateBefore.scenes,
     npcs: stateBefore.npcs.map(n => ({ name: n.name, aliases: n.aliases, gender: n.gender, age: n.age, ageTime: n.ageTime, relation: n.relation, affinityInner: n.affinityInner, affinityOuter: n.affinityOuter, affinityNote: n.affinityNote, ties: n.ties, title: n.title, personality: n.personality, important: n.important, outfit: n.outfit, condition: n.condition, follow: n.follow, location: n.location,

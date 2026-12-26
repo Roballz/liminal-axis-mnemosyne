@@ -726,3 +726,38 @@ describe('v1.4.15 scoped default prompt fusion', () => {
     expect(combined(parts)).not.toContain('【柏宝书时间锚点兼容协议】');
   });
 });
+
+it('隐藏物品从默认模板、自定义宏与自动补入的清单和变动中一起排除，不改正文或本地物品', () => {
+  const data: typeof args = { ...args, content: '正文仍然提及盒子', items: [
+    { name: 'HiddenToken', hidden: true, keywords: ['盒子'], desc: '私密说明', history: '私密来源', holder: '私密持有人' },
+    { name: '可见卡片', desc: '仍可见' },
+  ], itemLog: [
+    { name: ' HIDDENTOKEN ', kind: 'add', time: '私密时间' },
+    { name: '已用完的公开物品', kind: 'remove', time: '公开时间' },
+  ] };
+  for (const template of ['', '{{items_block}}\n{{itemlog_block}}\n{{content}}', '{{content}}']) {
+    apiSettings.prompts.summary = template;
+    const prompt = JSON.stringify(buildSummaryPrompt(data));
+    expect(prompt).not.toMatch(/hiddentoken|私密/i);
+    expect(prompt).toContain('可见卡片');
+    expect(prompt).toContain(data.content);
+    if (template !== '{{content}}') expect(prompt).toContain('已用完的公开物品');
+  }
+  expect(data.items[0].hidden).toBe(true);
+  expect(data.itemLog).toHaveLength(2);
+});
+
+it('重摘旧楼按物品页当前隐藏状态过滤，取消隐藏后只显示旧楼已有资料', () => {
+  apiSettings.prompts.summary = '{{items_block}}|{{itemlog_block}}';
+  const data: typeof args = { ...args, items: [{ name: '旧楼物品', qty: 3 }],
+    itemLog: [{ name: '旧楼物品', kind: 'update', time: '变动日期' }],
+    itemVisibility: [{ name: '旧楼物品', hidden: true }, { name: '未来才获得' }] };
+  expect(buildSummaryPrompt(data).user).toMatch(/^  \(无\)\|  \(无\)/);
+  expect(JSON.stringify(buildSummaryPrompt(data))).not.toMatch(/旧楼物品|未来才获得|变动日期/);
+  data.items[0].hidden = true;
+  data.itemVisibility = [{ name: '旧楼物品', hidden: false }, { name: '未来才获得' }];
+  const result = buildSummaryPrompt(data).user;
+  expect(result).toContain('旧楼物品 ×3');
+  expect(result).toContain('变动日期');
+  expect(result).not.toContain('未来才获得');
+});

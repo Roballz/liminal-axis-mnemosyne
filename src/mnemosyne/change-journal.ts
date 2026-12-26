@@ -10,6 +10,7 @@ export interface LibraryCommit {
     stores: ReadonlySet<Store>;
     branches: { id: string; before?: Branch; after?: Branch }[];
     events: { store: EventStore; key: string; value?: Row }[];
+    eventsTruncated: boolean;
     complete: boolean;
 }
 
@@ -19,6 +20,7 @@ export class TransactionChanges {
     readonly stores = new Set<Store>();
     readonly branches = new Map<string, { id: string; before?: Branch; after?: Branch }>();
     readonly events: LibraryCommit['events'] = [];
+    eventsTruncated = false;
     complete = true;
     read(store: Store, value: Row | undefined) {
         if (store === 'branches' && value && !this.branches.has(value.id)) {
@@ -35,7 +37,9 @@ export class TransactionChanges {
             this.branches.set(key, change);
         }
         if (eventStores.has(store)) {
-            if (this.events.length >= 128) { this.complete = false; return; }
+            // Large member moves may exceed the row cache. Keep the store set
+            // and branch evidence so unaffected sources and tables stay valid.
+            if (this.events.length >= 128) { this.eventsTruncated = true; return; }
             this.events.push({ store: store as EventStore, key, ...(value ? { value: sourceSnapshot(value) as Row } : {}) });
         }
     }
@@ -56,7 +60,7 @@ export class LibraryChanges {
         if (!changes.stores.size) return;
         const entry: LibraryCommit = { version: ++this.version, stores: changes.stores,
             branches: [...changes.branches.values()].filter(change => change.after || changes.stores.has('branches')),
-            events: changes.events, complete: changes.complete };
+            events: changes.events, eventsTruncated: changes.eventsTruncated, complete: changes.complete };
         this.entries.push(entry);
         this.evidenceCount += entry.events.length + entry.branches.length;
         while (this.entries.length > 64 || this.evidenceCount > 512) {

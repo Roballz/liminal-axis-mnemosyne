@@ -150,3 +150,60 @@ test('status filters reset pagination, preserve hidden selections and reset on r
   expect(findButton(root, '未完结').props['aria-pressed']).toBe(true);
   app.unmount();
 });
+
+async function manager() {
+  const { root, app } = mount(), data = session();
+  data.mode = 'manage';
+  data.cards[0].members = data.rows.slice(0, 29).map((row:any) => ({ memory: row.id }));
+  data.cards[1].members = [{ memory:'m-0' },{ memory:'m-31' }];
+  data.cards[2].members = [{ memory:'m-31' },{ memory:'m-32' }];
+  membershipSession.value = data; await flush();
+  const inputs = (type = 'checkbox') => nodes(root).filter(n => n.type === 'input' && n.props.type === type);
+  const click = async (label:string) => { findButton(root,label).props.onClick(); await flush(); };
+  const submit = async () => { await nodes(root).find(n => n.type === 'form')!.props.onSubmit({ preventDefault() {} }); await flush(); };
+  return { root, app, inputs, click, submit };
+}
+test('split scopes selection to this chain, keeps picks across pages and requires confirmation', async () => {
+  const { root, app, inputs, click, submit } = await manager();
+  expect(inputs()).toHaveLength(20);expect(content(root)).toContain('匹配 29 条逐楼摘要');
+  expect(findButton(root,'从聊天摘要卡勾选')).toBeUndefined();
+  inputs()[0].props.onChange(); await click('下一页摘要');
+  expect(inputs()).toHaveLength(9);inputs()[0].props.onChange();
+  field(root,'摘要关键词').props['onUpdate:modelValue']('调查');await flush();
+  field(root,'新事件链名称').props['onUpdate:modelValue'](' 新链 ');await flush();
+  await submit();expect(state.commit).not.toHaveBeenCalled();
+  expect(content(root)).toContain('移除 2 条关联');expect(content(root)).toContain('新链');
+  expect(content(root)).toContain('所选楼层 · #1、#41');
+  await click('返回调整');expect(inputs().filter(n => n.props.checked)).toHaveLength(1);
+  await submit();await submit();
+  expect(state.commit).toHaveBeenCalledWith({mode:'split',sourceIds:['event-0'],eventIds:[],newTitle:'新链',memories:['m-0','m-20']});
+  app.unmount();
+});
+test('move and copy exclude the source and preserve checked rows, with duplicate-aware previews', async () => {
+  const { root, app, inputs, click, submit } = await manager();
+  await click('移动');inputs()[0].props.onChange();inputs()[1].props.onChange();inputs('radio')[0].props.onChange();await flush();
+  expect(content(root)).toContain('目标链 · 事件 1');
+  expect(content(root)).toMatch(/新增 1 条关联.*已在链中 1 条.*移除 2 条关联/);
+  await click('复制');expect(content(root)).toContain('移除 0 条关联');
+  await submit();await submit();
+  expect(state.commit).toHaveBeenCalledWith({mode:'copy',memories:['m-0','m-1'],sourceIds:['event-0'],eventIds:['event-1']});
+  await click('返回调整');await click('移动');await submit();await submit();
+  expect(state.commit).toHaveBeenLastCalledWith(expect.objectContaining({mode:'move',memories:['m-0','m-1'],eventIds:['event-1']}));
+  await click('返回调整');await click('解除关联');await submit();await submit();
+  expect(state.commit).toHaveBeenLastCalledWith({mode:'unlink',memories:['m-0','m-1'],sourceIds:['event-0'],eventIds:[]});
+  app.unmount();
+});
+test('merge previews all chosen source chains and counts unique summaries separately from removed links', async () => {
+  const { root, app, inputs, click, submit } = await manager();
+  await click('合并其他链');expect(inputs()[2].props.disabled).toBe(true);
+  inputs()[0].props.onChange();inputs()[1].props.onChange();await flush();
+  await submit();expect(content(root)).toContain('合并后将删除的来源链 · 事件 1、事件 2');
+  expect(content(root)).toMatch(/已选 3 条摘要.*新增 2 条关联.*已在链中 1 条.*移除 4 条关联/);
+  await submit();expect(state.commit).not.toHaveBeenCalled();
+  expect(findButton(root,'确认合并并删除来源链').props.disabled).toBe(true);
+  inputs()[0].props.onChange();await click('返回调整');await submit();
+  expect(inputs()[0].props.checked).toBe(false);
+  inputs()[0].props.onChange();await flush();await submit();
+  expect(state.commit).toHaveBeenCalledWith({mode:'merge', sourceIds:['event-1','event-2'],eventIds:['event-0'],memories:['m-0','m-31','m-32']});
+  app.unmount();
+});

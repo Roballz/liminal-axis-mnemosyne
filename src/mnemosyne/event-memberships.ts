@@ -1,6 +1,6 @@
 /** Human membership editing. No host writes, model calls or source-body reads. */
 import { Library } from './db';
-import { eventView, type EventCard } from './events';
+import { deleteEventRows, eventView, type EventCard, type EventView } from './events';
 import { check, row, type Branch, type CapturedView, type EventChain, type EventRevision, type Membership } from './model';
 import { statuses, type MemoryStatus } from './canonical';
 
@@ -25,9 +25,11 @@ export function membershipProjection(view: CapturedView, cards: EventCard[]): Me
     }
     return result;
 }
+export type MemberAction = 'split' | 'move' | 'copy' | 'merge' | 'unlink';
 export interface MembershipRequest {
-    /** Replace is single-summary only; bulk mode never removes other links. */
-    mode: 'replace' | 'add';
+    /** Replace is single-summary only. Chain actions never replace unrelated links. */
+    mode: 'replace' | 'add' | MemberAction;
+    sourceIds?: string[];
     memories: string[];
     eventIds: string[];
     newTitle?: string;
@@ -36,36 +38,69 @@ export interface MembershipRequest {
 }
 export interface MembershipResult { added: number; removed: number; already: number; created: string | null }
 export async function saveMemberships(lib: Library, view: CapturedView, request: MembershipRequest,
-    guard: () => boolean = () => true): Promise<MembershipResult> {
+    guard: () => boolean = () => true,
+    preview?: { projection: EventView; version: number; lib: Library; view: CapturedView }): Promise<MembershipResult> {
     const keys = [...new Set(request.memories)], targets = new Set(request.eventIds);
+    const sources = new Set(request.sourceIds), mode = request.mode;
+    const managing = mode !== 'add' && mode !== 'replace';
     check(keys.length > 0, '请先选择摘要');
-    check(request.mode === 'add' || (request.mode === 'replace' && keys.length === 1), '一次只修改一条摘要的完整关联');
-    check(request.mode !== 'add' || targets.size + (request.newTitle === undefined ? 0 : 1) === 1, '批量加入请选择一条目标链');
     const title = request.newTitle?.trim();
     check(request.newTitle === undefined || !!title && title.length <= 300, '事件链名称需为1至300字');
+    if (managing) {
+        check(['move','copy','split','merge','unlink'].includes(mode), '无效的成员操作');
+        check(mode === 'merge' ? sources.size > 0 : sources.size === 1, '请选择来源事件链');
+        check(mode === 'split' ? !!title && !targets.size : !title && targets.size === (mode === 'unlink' ? 0 : 1), '请核对目标链或新链名称');
+        check([...sources].every(id => !targets.has(id)), '来源和目标不能是同一条链');
+    } else {
+        check(!sources.size && (mode === 'add' || keys.length === 1), '一次只修改一条摘要的完整关联');
+        check(mode !== 'add' || targets.size + (title ? 1 : 0) === 1, '批量加入请选择一条目标链');
+    }
     const byId = new Map(view.memories.map(memory => [memory.id, memory]));
     const selected = keys.map(id => byId.get(id));
     check(selected.every(m => m && m.level === 0 && !m.seed && m.story === view.branch.story && m.branch === view.branch.id), '摘要不属于当前分支或不是逐楼摘要');
     check(new Set(selected.map(m => m!.owner)).size === keys.length, '摘要身份重复，请刷新');
-    // Bulk add never removes another chain's links. New-chain creation only needs
-    // source validity; replacing one summary's complete membership still reads all chains.
-    const projection = request.mode === 'add' && !targets.size
-        ? { cards: [], validity: await statuses(lib, view) }
-        : await eventView(lib, view, false, request.mode === 'add' ? [...targets][0] : undefined);
+    // Reuse only the exact editor capture. The write transaction still checks the
+    // durable branch epoch, head and selection, including changes from other tabs.
+    const projection = preview?.lib === lib && preview.view === view && preview.version === lib.changes.version
+        ? preview.projection
+        : mode === 'add' && !targets.size
+            ? { cards: [], validity: await statuses(lib, view) }
+            : await eventView(lib, view, false, mode === 'add' ? [...targets][0] : undefined);
     const cards = new Map(projection.cards.map(card => [card.chain.id, card]));
-    check([...targets].every(id => cards.has(id)), '事件不存在或不属于当前分支');
+    check([...targets, ...sources].every(id => cards.has(id)), '事件不存在或不属于当前分支');
     const changes: { card: EventCard | null; adds: string[]; removes: string[] }[] = [];
+    const kinds = new Map<string, Membership['kind']>();
     let already = 0;
-    for (const card of projection.cards) {
+    if (managing) {
+        const union = new Set<string>();
+        for (const source of sources) {
+            const card = cards.get(source)!;
+            const members = new Set(card.members.map(m => m.memory));
+            for (const { memory, kind } of card.members) {
+                if (kind === 'progress' || !kinds.has(memory)) kinds.set(memory, kind);
+            }
+            if (mode === 'merge') {
+                check(members.size, '来源链没有成员，请重新选择');
+                members.forEach(id => union.add(id));
+            } else check(keys.every(id => members.has(id)), '摘要已不在来源链中，请重新打开');
+            if (mode !== 'copy') changes.push({ card, adds: [], removes: mode === 'merge' ? [...members] : keys });
+        }
+        if (mode === 'merge') check(union.size === keys.length && keys.every(id => union.has(id)), '合并范围不完整，请重新选择来源链');
+        if (mode !== 'unlink') check(keys.every(id => projection.validity.get(id) === 'valid'), '来源有无效摘要，请先审核或解除关联');
+    }
+    for (const card of mode === 'replace' ? projection.cards : [...targets].map(id => cards.get(id)!)) {
         const members = new Set(card.members.map(m => m.memory));
         const adds = targets.has(card.chain.id) ? keys.filter(id => !members.has(id)) : [];
-        const removes = request.mode === 'replace' && !targets.has(card.chain.id) ? keys.filter(id => members.has(id)) : [];
-        if (targets.has(card.chain.id)) already += keys.filter(id => members.has(id)).length;
-        if (adds.length || removes.length) changes.push({ card, adds, removes });
+        const removes = mode === 'replace' && !targets.has(card.chain.id) ? keys.filter(id => members.has(id)) : [];
+        if (targets.has(card.chain.id)) already += keys.length - adds.length;
+        // Even an entirely duplicate merge must verify that its destination
+        // still exists in the same transaction before deleting any sources.
+        if (adds.length || removes.length || mode === 'merge') changes.push({ card, adds, removes });
     }
     if (title) changes.push({ card: null, adds: keys, removes: [] });
     for (const change of changes) check(change.adds.every(id => projection.validity.get(id) === 'valid'), '请先审核来源摘要；无效摘要只能解除已有关联');
-    return lib.transaction(['branches', 'event_chains', 'event_revisions', 'event_memberships'], 'readwrite', async tx => {
+    const stores = ['branches', 'event_chains', 'event_revisions', 'event_memberships'] as const;
+    return lib.transaction(mode === 'merge' ? [...stores, 'event_progress'] : stores, 'readwrite', async tx => {
         const branch = await tx.get<Branch>('branches', view.branch.id);
         check(guard() && branch && branch.story === view.branch.story && branch.epoch === view.branch.epoch &&
             branch.head === view.branch.head && branch.view === view.branch.view && view.snapshot.id === branch.head && view.cutoff === view.snapshot.length,
@@ -78,6 +113,13 @@ export async function saveMemberships(lib: Library, view: CapturedView, request:
             if (eventId) {
                 const chain = await tx.get<EventChain>('event_chains', eventId);
                 check(chain?.branch === branch.id && chain.story === branch.story, '事件已删除或不属于当前分支');
+                if (mode === 'merge' && sources.has(eventId)) {
+                    check(!!chain.archived === !!change.card?.chain.archived, '来源链归档状态已改变，请重新核对');
+                    await deleteEventRows(tx, eventId);
+                    result.removed += change.removes.length;
+                    continue;
+                }
+                if (!change.adds.length && !change.removes.length) continue;
             } else {
                 eventId = row('ev').id;
                 await tx.add('event_chains', { id: eventId, schema: 1, story: branch.story, branch: branch.id, created: Date.now() } as EventChain);
@@ -93,7 +135,7 @@ export async function saveMemberships(lib: Library, view: CapturedView, request:
             await tx.add('event_revisions', { ...(meta ?? { eventSchema: 2, title, status: 'open', keywords: [], overview: '', summarized: [], refs: [], latestProgress: null }),
                 ...retained, ...row('er'), ...base, created: Date.now() } as EventRevision);
             for (const [active, ids] of [[true, change.adds], [false, change.removes]] as const) for (const memory of ids) {
-                await tx.add('event_memberships', { ...row('link'), ...base, memory, active, kind: 'progress', origin: 'manual', locked: true } as Membership);
+                await tx.add('event_memberships', { ...row('link'), ...base, memory, active, kind: kinds.get(memory) ?? 'progress', origin: 'manual', locked: true } as Membership);
                 if (active) result.added++; else result.removed++;
             }
         }
