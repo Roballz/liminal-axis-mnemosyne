@@ -23,7 +23,8 @@ import ConfirmDialog from '@/components/ConfirmDialog.vue';
 import { getContext, type STMessage } from '@/st/context';
 import { toast } from '@/st/toast';
 import { getLeaf, leafValid, deleteLeafAt, editLeafAt, editLeafFull, editLeafLife, editLeafTags, planContentById, describeVarOp } from '@/memory/apply';
-import { engineState, floorBackfillState, regenerateFloor, setFloorOmit, summarizeFloor } from '@/memory/engine';
+import { apiSettings } from '@/api/settings';
+import { trialFloor, engineState, floorBackfillState, regenerateFloor, setFloorOmit, summarizeFloor } from '@/memory/engine';
 import { derivedMeta, floorLifeHistory, memory } from '@/memory/store';
 import { normalizeTags } from '@/memory/contextTags';
 import { captureField, changeLife, changeTerm, lifeDraft, lifeLabels, lifeRows, tagLabels, type TagField } from './floorMetadata';
@@ -706,8 +707,8 @@ async function generateMissingSummary() {
 
 async function confirmRegenerate() {
   if (summaryActionDisabled.value) return;
-  const ok = await regenerateFloor(props.floor);
   regenerateConfirmOpen.value = false;
+  const ok = await regenerateFloor(props.floor);
   if (ok) {
     toast(`楼层 #${props.floor} 摘要已重新生成`, 'success');
     return;
@@ -767,6 +768,8 @@ const groups = computed(() => [
       <div class="bbs-fp-drawer" :class="{ 'is-open': expanded }">
         <div class="bbs-fp-drawer-inner">
           <div v-if="expanded" class="bbs-fp-drawer-body">
+            <button v-if="!omit && apiSettings.floorFilter.enabled" class="bbs-btn bbs-btn-sm" type="button"
+              :disabled="summaryActionDisabled" @click.stop="trialFloor(floor)">两步试跑 · 不写入</button>
             <p v-if="omit" class="bbs-fp-note">此楼已标为番外,以下数据不参与记忆;取消番外即恢复。</p>
 
             <template v-if="leaf">

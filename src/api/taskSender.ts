@@ -7,6 +7,7 @@ export interface TaskSendOptions extends RequestOptions {
   beforeFallback?: () => void;
 }
 export interface TaskSender {
+  omitPrefill?: boolean;
   send: (messages: ChatMsg[], options?: TaskSendOptions) => Promise<string>;
   label: string;
 }
@@ -26,6 +27,7 @@ export function resolveTaskSender(task: TaskType): TaskSender | { error: string 
   const backup = selectedBackup && selectedBackup.id !== primary?.id && selectedBackup.url.trim() && selectedBackup.model.trim()
     ? snapshot(selectedBackup) : null;
   return {
+    omitPrefill: primary?.prefill === false,
     label: primary ? `渠道「${primary.name}」(${primary.model})` : '主 API(主界面当前在用)',
     async send(messages, options = {}) {
       options.signal?.throwIfAborted();
@@ -40,4 +42,17 @@ export function resolveTaskSender(task: TaskType): TaskSender | { error: string 
       }
     },
   };
+}
+
+/** Never silently redirect floor text to another endpoint if the saved selector disappears. */
+export function resolveFilterSender(): TaskSender {
+  const id = apiSettings.floorFilter.channelId;
+  const channel = id ? apiSettings.channels.find(c => c.id === id) : getChannelForTask('summary');
+  if (channel && channel.url.trim() && channel.model.trim()) {
+    const target = snapshot(channel);
+    return { label: target.name + ' · ' + target.model, send: (messages, opts) => requestCompletion(target, messages, opts) };
+  }
+  if (id || channel || apiSettings.assignments.summary) throw new Error('筛选渠道已失效，请在设置 → 副 API 重新选择');
+  if (!mainApiAvailable()) throw new Error('筛选需要一个可用的摘要或副 API 渠道');
+  return { label: '主 API', send: requestViaMainApi };
 }

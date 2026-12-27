@@ -255,6 +255,8 @@ export interface ApiSettings {
   assignments: Record<TaskType, string>;
   /** 摘要与总结分别配置，默认关闭，不向其他插件共享切换规则。 */
   fallbacks: Record<TaskType, TaskFallback>;
+  /** 单楼第一次只选资料，默认不启用，也不自动发送下一步。空渠道沿用摘要。 */
+  floorFilter: { enabled: boolean; continuous: boolean; channelId: string };
   /** 自动摘要开关，同时控制正文时间标签和积压拦截。 */
   autoSummaryEnabled: boolean;
   /** 自动同步楼层隐藏状态；关闭后保留现有隐藏状态，仍可生成摘要。 */
@@ -412,6 +414,7 @@ function defaults(): ApiSettings {
       summary: { enabled: false, channelId: '' },
       resummary: { enabled: false, channelId: '' },
     },
+    floorFilter: { enabled: false, continuous: false, channelId: '' },
     autoSummaryEnabled: true,
     autoHideEnabled: true,
     summaryEditPromptEnabled: false,
@@ -552,6 +555,12 @@ function normalize(raw: unknown): ApiSettings {
   merged.channels = (Array.isArray(merged.channels) ? merged.channels : []).map(normalizeChannel);
   // 嵌套配置逐任务补全，旧配置不会自动开启切换，也不复用另一个任务的备用渠道。
   const rawSettings = raw as Partial<ApiSettings>;
+  const filter = rawSettings.floorFilter;
+  merged.floorFilter = {
+    enabled: filter?.enabled === true,
+    continuous: filter?.continuous === true,
+    channelId: typeof filter?.channelId === 'string' ? filter.channelId : '',
+  };
   merged.assignments = { ...d.assignments };
   merged.fallbacks = { ...d.fallbacks };
   for (const task of ['summary', 'resummary'] as const) {
@@ -718,6 +727,7 @@ function applyInto(target: ApiSettings, src: ApiSettings): void {
   target.verbosity = src.verbosity;
   target.vector = src.vector;
   target.channels = src.channels;
+  target.floorFilter = src.floorFilter;
   target.assignments = src.assignments;
   target.fallbacks = src.fallbacks;
   target.autoSummaryEnabled = src.autoSummaryEnabled;

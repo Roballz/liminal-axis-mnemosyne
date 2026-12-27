@@ -1,10 +1,12 @@
+import { assertSelectedWrites, checkVisibility, createReport, filterDialog, filterMessages, filterRule,
+  lastFilter, makeCatalog, metered, requestFilter, resetFilter, selectedDirectory, type FilterReport } from './floor-filter';
 import { sourceSnapshot, sameSourceSnapshot } from './source-snapshot';
 import { requestSummaryResponse, applySummaryResponse, openSummaryResponse, summaryResponseError, summaryResponses, type SummaryRequestOptions, type SummaryResponse } from './summary-response';
 import { generatedTags, normalizeTags, type EventHint } from './contextTags';
 import { describePlanWrite } from './plan-write';
 import { eventHintsBefore } from '@/mnemosyne/events';
 import { activeLibrary } from '@/mnemosyne/db';
-import { SUMMARY_TAG_PROTOCOL, PLAN_PROGRESS_PROTOCOL, summaryStyle } from './prompts';
+import { hiddenSummaryItems, SUMMARY_TAG_PROTOCOL, PLAN_PROGRESS_PROTOCOL, summaryStyle } from './prompts';
 import { prepareSummaryTables, parseSummaryTableResult, validateSummaryTableResult, attachTableResult } from '@/mnemosyne/summary-tables';
 import { captureSummaryEvidence, assertSummaryEvidence, attachSummaryEvidence, beginVisibleSummaryCommit, syncDaily, keepHigherMergeSources, hostScope } from '@/mnemosyne/bridge';
 import type { ChatMsg } from '@/api/client';
@@ -14,7 +16,7 @@ import type { STContext, STMessage, WorldInfoEntry } from '@/st/context';
 import { getContext, getCheckWorldInfo, getEjsTemplate, setMessageText } from '@/st/context';
 import { chatRenderBatch } from '@/st/render-batch';
 import { toast } from '@/st/toast';
-import { addSummary, createNpcPresenceClassifier, deriveMemory, finalizeDelta, fmtVarOpsInline, getLeaf, invalidateSummaryAncestors, itemChangesOf, leafValid, makeLeafId, pruneBrokenComps, syncItemLogFromMessage } from './apply';
+import { addSummary, createNpcPresenceClassifier, deriveMemory, finalizeDelta, fmtVarOpsInline, getLeaf, invalidateSummaryAncestors, itemChangesOf, itemId, leafValid, makeLeafId, pruneBrokenComps, syncItemLogFromMessage } from './apply';
 import { extractJsonObject } from './json';
 import { clearInjection, refreshInjection, renderHistoryNodes, selectHistoryNodesBefore } from './inject';
 import { buildBatchSummaryPrompt, buildBatchThinking, buildCharCardSystem, buildPersonaSystem, buildResummaryPrompt, buildSummaryPrompt, buildSummaryThinking, buildWorldInfoSystem, fmtItemLogInline, JAILBREAK_PROMPT, selectRecentResolvedPlans } from './prompts';
@@ -602,6 +604,8 @@ export async function handleGenerationIntercept(
       toast('正在为开场白建立时间锚点,请稍候…', 'info');
       await runSummary(opening);
     }
+    // Avoid immediately resending a cancelled opening via the normal last-floor fallback.
+    if (apiSettings.floorFilter.enabled && engineState.lastError) return false;
     // 摘要落盘后 refreshInjection 已把「当前时间」刷成开场白时间;继续走洞判定(通常放行)。
   }
 
@@ -703,6 +707,8 @@ export async function checkAutoSummary(): Promise<void> {
   console.log('[柏宝书] 待摘要楼层 =', floors);
   for (const floor of floors) {
     await runSummary(floor);
+    if (getContext()?.chat !== chat) return;
+    if (apiSettings.floorFilter.enabled && engineState.lastError) break;
   }
   await afterSummaryHideAndInject(chat);
 }
@@ -720,8 +726,9 @@ export async function summarizeFloor(floor: number): Promise<void> {
   const chat = ctx.chat ?? [];
   if (importedHistoryCovers(floor)) return;
   if (!isAiFloor(chat[floor]) || leafValid(chat[floor])) return;
+  const filtered = apiSettings.floorFilter.enabled;
   await runSummary(floor, { reviewFailures: true });
-  await afterSummaryHideAndInject(chat);
+  if (getContext()?.chat === chat && (!filtered || leafValid(chat[floor]))) await afterSummaryHideAndInject(chat);
 }
 
 /**
@@ -740,9 +747,12 @@ export async function regenerateFloor(floor: number): Promise<boolean> {
   const oldLeaf = getLeaf(chat[floor]);
   if (!oldLeaf) return false;
 
+  const filtered = apiSettings.floorFilter.enabled;
   await runSummary(floor, { replaceLeaf: oldLeaf, checkResummary: false, reviewFailures: true });
-  await afterSummaryHideAndInject(chat);
-  return getLeaf(chat[floor]) !== oldLeaf && !engineState.lastError;
+  if (getContext()?.chat !== chat || !chat[floor]) return false;
+  const changed = getLeaf(chat[floor]) !== oldLeaf && !engineState.lastError;
+  if (!filtered || changed) await afterSummaryHideAndInject(chat);
+  return changed;
 }
 
 /**
@@ -823,6 +833,10 @@ export async function maybeSummarizePrevAi(
     return;
   }
 
+  const filtered = apiSettings.floorFilter.enabled;
+  const finish = () => {
+    if (getContext()?.chat === chat && (!filtered || leafValid(chat[target]))) return afterSummaryHideAndInject(chat);
+  };
   if (waitUntilRequestStarts) {
     let markStarted: () => void = () => {};
     const started = new Promise<'request-started'>(resolve => {
@@ -830,9 +844,7 @@ export async function maybeSummarizePrevAi(
     });
     const run = runSummary(target, { onRequestStart: markStarted });
     const settled = trackAutoSummary(run
-      .then(async () => {
-        await afterSummaryHideAndInject(chat);
-      })
+      .then(finish)
       .catch(e => {
         engineState.lastError = e instanceof Error ? e.message : String(e);
       }));
@@ -844,7 +856,7 @@ export async function maybeSummarizePrevAi(
     return;
   }
 
-  await trackAutoSummary(runSummary(target).then(() => afterSummaryHideAndInject(chat)));
+  await trackAutoSummary(runSummary(target).then(finish));
 }
 
 /**
@@ -1105,6 +1117,7 @@ export async function recoverSummaryResponse(record: SummaryResponse, text: stri
  * 注:早退(busy/非 AI 楼等)也会经历「置 p → 立即 finally 清回 null」,只是 p 几乎瞬间 resolve,不构成有效在飞。
  */
 interface RunSummaryOptions {
+  trial?: boolean;
   reviewFailures?: boolean;
   replaceLeaf?: LeafExtra;
   checkResummary?: boolean;
@@ -1170,6 +1183,7 @@ function applyLeafForFloor(
   stateBefore: ReturnType<typeof deriveMemory>,
   replaceLeaf?: LeafExtra,
   events: EventHint[] = [],
+  checkWrites?: (stored: ReturnType<typeof finalizeDelta>) => void,
 ): void {
   if (!chat[aiFloor]) {
     throw new Error(`摘要落叶失败:楼层 #${aiFloor} 已不存在(可能在请求期间被删除)`);
@@ -1184,6 +1198,7 @@ function applyLeafForFloor(
   const openPlansOrdered = stateBefore.plans.filter(p => p.status === 'open');
   // 生活小档案当前列表:顺序即提示词里的 d1/d2…,用于把 update/archive/remove 短序号翻译成稳定 id
   const storedDelta = finalizeDelta(delta, openPlansOrdered, stateBefore.lifeDetails);
+  checkWrites?.(storedDelta);
   // Only the actual replacement may inherit manual operations. Model output cannot
   // supply ops, and a new swipe or deleted floor must never inherit these edits.
   const manual = replaceLeaf?.delta?.scenes?.ops;
@@ -1231,7 +1246,9 @@ function applyLeafForFloor(
  * **不管理 busy / 不做守卫 / 不触发 checkResummary**——由调用方(runSummaryInner 或批量回退)负责。
  * 失败(请求报错 / JSON 无效)直接抛出,调用方决定如何处理。
  */
-async function floorSummaryContext(chat: STMessage[], aiFloor: number, targets: number[], view?: import('@/mnemosyne/model').CapturedView) {
+async function floorSummaryContext(chat: STMessage[], aiFloor: number, targets: number[], view?: import('@/mnemosyne/model').CapturedView,
+  prepared?: { state: ReturnType<typeof deriveMemory>; nodes: ReturnType<typeof selectHistoryNodesBefore>;
+    directory?: ReturnType<typeof selectedDirectory>['directory'] }) {
   const ctx = getContext();
   if (!ctx) throw new Error('无 ST 上下文');
   const content = renderMessages(chat, targets, ctx.name1, ctx.name2);
@@ -1242,15 +1259,16 @@ async function floorSummaryContext(chat: STMessage[], aiFloor: number, targets: 
 
   // 截止到「被分析楼段之前」的状态与历史(不泄漏未来:重摘早期楼时排除其后叶子)
   const beforeIndex = targets[0];
-  const stateBefore = deriveMemory(chat, beforeIndex);
-  const history = renderHistoryNodes(selectHistoryNodesBefore(memory.summaries, chat, beforeIndex));
+  const stateBefore = prepared?.state ?? deriveMemory(chat, beforeIndex);
+  const history = renderHistoryNodes(prepared?.nodes ?? selectHistoryNodesBefore(memory.summaries, chat, beforeIndex));
 
   const worldInfo = await fetchWorldInfo(chat, targets, ctx.name1, ctx.name2);
   const charCard = fetchCharCard();
   const persona = fetchUserPersona();
 
   const openPlansOrdered = stateBefore.plans.filter(p => p.status === 'open');
-  const presence = createNpcPresenceClassifier(stateBefore.scenes, stateBefore.state.location, stateBefore.state.locationPath, stateBefore.npcs);
+  const presence = prepared?.directory ? null
+    : createNpcPresenceClassifier(stateBefore.scenes, stateBefore.state.location, stateBefore.state.locationPath, stateBefore.npcs);
   const prompt = buildSummaryPrompt({
     user: ctx.name1,
     char: ctx.name2,
@@ -1263,7 +1281,8 @@ async function floorSummaryContext(chat: STMessage[], aiFloor: number, targets: 
     itemVisibility: memory.items,
     itemLog: stateBefore.itemLog,
     scenes: stateBefore.scenes,
-    npcs: stateBefore.npcs.map(n => ({ name: n.name, aliases: n.aliases, gender: n.gender, age: n.age, ageTime: n.ageTime, relation: n.relation, affinityInner: n.affinityInner, affinityOuter: n.affinityOuter, affinityNote: n.affinityNote, ties: n.ties, title: n.title, personality: n.personality, important: n.important, outfit: n.outfit, condition: n.condition, follow: n.follow, location: n.location,
+    directory: prepared?.directory,
+    npcs: !presence ? [] : stateBefore.npcs.map(n => ({ name: n.name, aliases: n.aliases, gender: n.gender, age: n.age, ageTime: n.ageTime, relation: n.relation, affinityInner: n.affinityInner, affinityOuter: n.affinityOuter, affinityNote: n.affinityNote, ties: n.ties, title: n.title, personality: n.personality, important: n.important, outfit: n.outfit, condition: n.condition, follow: n.follow, location: n.location,
       // 在场标记按「本楼之前」的状态算,要 AI 逐个对照做离场/归场对账(与注入端同一权威判定)
       presence: presence(n) })),
     openPlans: openPlansOrdered,
@@ -1281,6 +1300,7 @@ async function floorSummaryContext(chat: STMessage[], aiFloor: number, targets: 
   const events = view ? await eventHintsBefore(await activeLibrary(), view, beforeIndex) : [];
   prompt.system += `\n\n${SUMMARY_TAG_PROTOCOL}\n${PLAN_PROGRESS_PROTOCOL}`;
   prompt.user += `\n【已有事件目录（用 tags.eventIds 关联，程序同步成员）】\n${JSON.stringify(events)}`;
+  if (prepared?.directory) prompt.system += '\n' + filterRule;
   return { prompt, charCard, persona, worldInfo, stateBefore, events };
 }
 /** Same native summary materials, repurposed by explicit event creation; no summary writes. */
@@ -1338,11 +1358,36 @@ export async function draftFloorCorrection(floor: number, guard: () => boolean) 
     return { text, recallTags: normalizeTags(result?.tags), recordSources: () => attachSummaryEvidence(chat, floor, fresh, targets, true) };
   } finally { busy = false; engineState.running = false; }
 }
+/** Selector input has no history tree, world-book expansion, hints or summary instructions. */
+function selectorText(chat: STMessage[], targets: number[]) {
+  const previous: string[] = [];
+  for (let i = targets[0] - 1; i >= 0; i--) {
+    const m = chat[i];
+    if (!isAiFloor(m)) continue;
+    previous.push('AI：' + cleanBody(m.mes));
+    for (let j = i - 1; j >= 0 && chat[j]?.is_user; j--)
+      if (!chat[j].extra?.bbs_omit) previous.unshift('用户：' + cleanBody(chat[j].mes));
+    break;
+  }
+  const current = targets.filter(i => chat[i].is_user || isAiFloor(chat[i]))
+    .map(i => (chat[i].is_user ? '用户：' : 'AI：') + cleanBody(chat[i].mes)).join('\n');
+  return { previous: previous.join('\n'), current };
+}
+
+/** Historical trials never run the leaf, table, preview-recovery or automatic merge commit path. */
+export async function trialFloor(floor: number) {
+  const m = getContext()?.chat?.[floor];
+  if (busy || !apiSettings.floorFilter.enabled || !m || !isAiFloor(m)) return;
+  const old = leafValid(m) ? getLeaf(m) : undefined;
+  await runSummary(floor, { trial: true, replaceLeaf: old, checkResummary: false });
+  if (engineState.lastError && lastFilter.value?.stage !== '已取消') toast(engineState.lastError, 'warning');
+}
+
 async function summarizeFloorWork(
   chat: STMessage[],
   aiFloor: number,
   sender: TaskSender,
-  options: Pick<RunSummaryOptions, 'replaceLeaf' | 'onRequestStart' | 'reviewFailures'> & { signal?: AbortSignal } = {},
+  options: Pick<RunSummaryOptions, 'replaceLeaf' | 'onRequestStart' | 'reviewFailures'> & { signal?: AbortSignal; report?: FilterReport } = {},
 ): Promise<void> {
   const ctx = getContext();
   if (!ctx) throw new Error('无 ST 上下文');
@@ -1352,11 +1397,54 @@ async function summarizeFloorWork(
 
   const covered = options.replaceLeaf ? coveredBeforeFloor(chat, aiFloor) : coveredSet(chat);
   const targets = floorTargets(chat, aiFloor, covered);
-  const dependencies = selectHistoryNodesBefore(memory.summaries, chat, targets[0]).map(n => n.id);
-  const responseGuard = summaryResponseGuard(chat, aiFloor, dependencies);
-  const mnEvidence = await captureSummaryEvidence(targets, dependencies);
-  responseGuard();
-  const { prompt, charCard, persona, worldInfo, stateBefore, events } = await floorSummaryContext(chat, aiFloor, targets, mnEvidence?.view);
+  const nodes = selectHistoryNodesBefore(memory.summaries, chat, targets[0]);
+  const dependencies = nodes.map(n => n.id);
+  const sourceGuard = summaryResponseGuard(chat, aiFloor, dependencies);
+  const report = options.report;
+  const continuous = apiSettings.floorFilter.continuous;
+  const config = () => {
+    const fallback = apiSettings.fallbacks.summary;
+    const channels = [apiSettings.floorFilter.channelId, apiSettings.assignments.summary, fallback.enabled ? fallback.channelId : ''];
+    return [apiSettings.floorFilter.continuous, ...channels.map(id => {
+      const c = id && apiSettings.channels.find(c => c.id === id);
+      return c ? [id, c.model, c.url] : id;
+    }), apiSettings.bodyStartTag, apiSettings.bodyEndTag, ...apiSettings.customStripTags];
+  };
+  const snapshot = report ? config() : null;
+  let mnEvidence = await captureSummaryEvidence(targets, dependencies);
+  sourceGuard();
+  const checkConfig = () => {
+    if (!apiSettings.floorFilter.enabled || !sameSourceSnapshot(config(), snapshot))
+      throw new Error('筛选配置已改变，请重新生成');
+  };
+  if (report) checkConfig();
+  const state = deriveMemory(chat, targets[0]);
+  const hidden = report ? hiddenSummaryItems(state.items, memory.items) : undefined;
+  const responseGuard = () => {
+    sourceGuard();
+    if (!hidden) return;
+    checkConfig();
+    checkVisibility(state, memory.items, hidden);
+  };
+  let step: ReturnType<typeof selectedDirectory> | undefined;
+  if (report && hidden) {
+    const { previous, current } = selectorText(chat, targets);
+    report.rows = makeCatalog(state, hidden);
+    const first = filterMessages(report.rows, state, ctx.name1, previous, current);
+    options.onRequestStart?.();
+    await requestFilter(report, first, !report.trial && continuous, responseGuard);
+    // A long review can outlive the original archive view. Rebase only on verified sources.
+    try { assertSummaryEvidence(mnEvidence); }
+    catch { mnEvidence = await responseEvidence(mnEvidence, targets, responseGuard); }
+    step = selectedDirectory(state, report);
+    sender = metered(sender, report, false);
+  }
+  // Keep d1… mapped to exactly the displayed subset. The underlying replay is untouched.
+  const selected = step?.selected;
+  const preparedState = step && selected ? { ...state, lifeDetails: step.lifeDetails,
+    itemLog: state.itemLog.filter(e => selected.has(itemId(e.name))) } : state;
+  const { prompt, charCard, persona, worldInfo, stateBefore, events } = await floorSummaryContext(chat, aiFloor, targets, mnEvidence?.view,
+    { nodes, state: preparedState, directory: step?.directory });
 
   const tableRequest = await prepareSummaryTables(mnEvidence?.view, chat, [aiFloor]);
   if (tableRequest) { prompt.system += tableRequest.system; prompt.user += tableRequest.user; }
@@ -1373,7 +1461,20 @@ async function summarizeFloorWork(
     { role: 'system', content: prompt.afterUser ? `${prompt.afterUser}\n\n${checklist}` : checklist },
     { role: 'assistant', content: prefill },
   );
-  options.onRequestStart?.();
+  if (!report) options.onRequestStart?.();
+  else report.stage = '摘要中';
+  const checkWrites = selected && hidden
+    ? (stored: ReturnType<typeof finalizeDelta>) => assertSelectedWrites(stored, stateBefore, selected, hidden) : undefined;
+  if (report?.trial) {
+    responseGuard();
+    const raw = await sender.send(messages, { beforeFallback: responseGuard });
+    responseGuard();
+    report.result = raw;
+    const delta = extractJsonObject<SummaryDelta>(raw);
+    if (!delta || !llmString(delta.summary)) throw new Error('第二步未返回有效摘要，可查看原始结果');
+    checkWrites?.(finalizeDelta(delta, stateBefore.plans.filter(p => p.status === 'open'), stateBefore.lifeDetails));
+    return;
+  }
   await trackedSummary(`单楼摘要 #${aiFloor}`, sender, messages, raw => {
     const d = extractJsonObject<SummaryDelta>(raw);
     const summary = llmString(d?.summary);
@@ -1392,7 +1493,7 @@ async function summarizeFloorWork(
     responseGuard();
     assertSummaryEvidence(evidence);
     const commitVisibleSummary = beginVisibleSummaryCommit(aiFloor);
-    applyLeafForFloor(chat, aiFloor, delta, stateBefore, options.replaceLeaf, events);
+    applyLeafForFloor(chat, aiFloor, delta, stateBefore, options.replaceLeaf, events, checkWrites);
     attachSummaryEvidence(chat, aiFloor, evidence, targets);
     attachTableResult(chat, aiFloor, tablePlan);
     const visible = commitVisibleSummary();
@@ -1409,7 +1510,7 @@ async function summarizeFloorWork(
     refreshInjection();
     scheduleLeafFlush();
     scheduleVectorIndex(); // 新叶子 → 防抖同步进向量库(失败静默,不影响摘要)
-  }, responseGuard, { reviewFailures: options.reviewFailures, signal: options.signal });
+  }, responseGuard, { reviewFailures: !!report || options.reviewFailures, signal: options.signal });
 }
 
 async function runSummaryInner(aiFloor: number, options: RunSummaryOptions = {}): Promise<void> {
@@ -1434,12 +1535,23 @@ async function runSummaryInner(aiFloor: number, options: RunSummaryOptions = {})
   busy = true;
   engineState.running = true;
   engineState.lastError = '';
+  const report = apiSettings.floorFilter.enabled ? createReport(hostScope(), aiFloor, !!options.trial, sender.label) : undefined;
   try {
-    await summarizeFloorWork(chat, aiFloor, sender, options);
+    if (options.trial && !report) throw new Error('请先开启两步筛选');
+    await summarizeFloorWork(chat, aiFloor, sender, { ...options, report });
+    if (report) {
+      report.stage = '完成';
+      if (report.trial && lastFilter.value === report) filterDialog.value = report;
+    }
     // 摘要积累到阈值则触发总结
     if (options.checkResummary !== false) await checkResummary();
   } catch (e) {
     engineState.lastError = e instanceof Error ? e.message : String(e);
+    if (report && report.stage !== '已取消' && report.stage !== '完成') {
+      report.error = engineState.lastError;
+      report.stage = '失败';
+      if (lastFilter.value === report && (report.trial || !report.second.length)) filterDialog.value = report;
+    }
   } finally {
     busy = false;
     engineState.running = false;
@@ -2153,6 +2265,7 @@ export function bindEngine(): (() => void) | undefined {
   const dispose = () => {
     if (!active) return;
     active = false;
+    resetFilter();
     clearPending();
     for (const h of handlers) es.off?.(h.event, h.callback);
     for (const stop of watches) stop();
@@ -2207,6 +2320,7 @@ export function bindEngine(): (() => void) | undefined {
 
   if (et.CHAT_CHANGED) {
     on(et.CHAT_CHANGED, () => {
+      resetFilter();
       clearPending();
       // 记忆重载由 store 的 CHAT_CHANGED 监听负责;此处仅在其后刷新注入
       clearRecallInjection('已切换聊天'); // 切聊天先抹掉上个聊天的召回残留
@@ -2217,6 +2331,9 @@ export function bindEngine(): (() => void) | undefined {
     });
   }
 
+  watches.push(watch(() => apiSettings.enabled && apiSettings.floorFilter.enabled, on => {
+    if (!on) resetFilter();
+  }));
   // 总开关切换:关闭→清掉已注入的记忆槽(不动已隐藏楼层与已存摘要,符合「已有数据不处理」);
   // 开启→把当前记忆重新注入回上下文。仅响应切换,不在首帧触发。
   watches.push(watch(

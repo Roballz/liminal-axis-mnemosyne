@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch, nextTick } from 'vue';
+import { filterDialog, lastFilter } from '@/memory/floor-filter';
 import ModalMask from './ModalMask.vue';
 import TableTextField from './TableTextField.vue';
 import { eventJsonText } from '@/mnemosyne/event-response';
@@ -61,6 +62,8 @@ async function confirm() {
 const labels = { api: 'API 请求失败（未取得正文）', empty: '返回为空', parse: '解析失败', validation: '校验或写入失败', ready: '待确认，尚未写入', ok: '已应用' };
 </script>
 <template>
+  <button v-if="!dialogOnly && lastFilter && lastFilter.scope === scope && ['完成','失败','已取消'].includes(lastFilter.stage)"
+    type="button" class="bbs-btn bbs-btn-sm" @click="filterDialog = lastFilter">上次两步筛选 · #{{ lastFilter.floor }} · {{ lastFilter.stage }} · 查看用量</button>
   <details v-if="!dialogOnly && records.length" class="bbs-response-history">
     <summary>摘要返回记录（{{ records.length }} 次请求）</summary>
     <p>仅本次插件会话保留最多 20 次请求的每次尝试，优先保留未应用返回；关闭窗口不会丢失，刷新页面会清空。可在设置中开启“成功后预览编辑”（默认关闭），仅预览 L1 及以上总结；单楼摘要成功后直接保存，失败返回始终可复用。</p>

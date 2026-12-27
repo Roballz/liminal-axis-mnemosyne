@@ -66,6 +66,12 @@ const channelOptions = computed(() => [
   ...apiSettings.channels.map(c => ({ value: c.id, label: c.name || '未命名渠道' })),
 ]);
 
+const filterChannels = computed(() => {
+  const options = [{ value: '', label: '跟随摘要首选渠道' }, ...channelOptions.value.slice(1)];
+  const id = apiSettings.floorFilter.channelId;
+  if (id && !options.some(c => c.value === id)) options.push({ value: id, label: '渠道已删除，请重新选择' });
+  return options;
+});
 const summaryTasks: { task: TaskType; label: string }[] = [
   { task: 'summary', label: '摘要' },
   { task: 'resummary', label: '总结' },
@@ -1011,6 +1017,25 @@ function exportPublicApiDocument() {
 
         <hr class="bbs-rule" />
 
+        <label class="bbs-switch-row">
+          <span class="bbs-field-label">单楼摘要 · 两步筛选</span>
+          <input v-model="apiSettings.floorFilter.enabled" type="checkbox" class="bbs-checkbox" />
+        </label>
+        <p class="bbs-field-hint">手动、自动单楼及重摘先筛人物、物品和地点，再用上方摘要渠道填写。批量补摘、仅改摘要正文和上层总结沿用原流程。</p>
+        <template v-if="apiSettings.floorFilter.enabled">
+          <div class="bbs-field">
+            <span class="bbs-field-label">第一步 · 筛选渠道</span>
+            <BbsSelect v-model="apiSettings.floorFilter.channelId" :options="filterChannels" aria-label="第一步筛选渠道" />
+          </div>
+          <p class="bbs-field-hint">发送上轮和本轮正文、主角与位置线索、精简目录。隐藏物品不列入目录。筛选失败时停止，可重新发起。</p>
+          <label class="bbs-switch-row">
+            <span class="bbs-field-label">筛选后直接发送摘要</span>
+            <input v-model="apiSettings.floorFilter.continuous" type="checkbox" class="bbs-checkbox" />
+          </label>
+          <p class="bbs-field-hint">默认关闭。先核对勾选结果，可搜索补选或取消。楼层卡片里的「两步试跑」始终先确认，只看结果，不写入。</p>
+        </template>
+        <hr class="bbs-rule" />
+
         <!-- 渠道:顶部添加按钮 + 紧凑只读列表(点行进弹窗编辑),不再一长列表单平铺 -->
         <div class="bbs-channel-bar">
           <span class="bbs-field-label">渠道</span>
@@ -1106,7 +1131,7 @@ function exportPublicApiDocument() {
 
       <!-- 注入设置 -->
       <Collapsible title="注入设置" :open="false">
-        <p class="bbs-field-hint">选择哪些状态块注入主对话(生成正文的请求)。这些开关<strong>只影响主模型看到的内容</strong>:副 API 摘要始终能看到全量状态、照常记录,关闭某项不会导致重复记录。时间/地点、计划/悬念与自定义变量保持常驻,不在此处开关。</p>
+        <p class="bbs-field-hint">选择哪些状态块注入主对话(生成正文的请求)。这些开关<strong>只影响主模型看到的内容</strong>:摘要资料由副 API 下的单楼两步筛选单独控制，关闭这里的选项不会隐藏摘要资料。时间/地点、计划/悬念与自定义变量保持常驻,不在此处开关。</p>
 
         <label class="bbs-switch-row">
           <span class="bbs-field-label">仅注入剧情摘要</span>

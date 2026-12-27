@@ -80,7 +80,9 @@ function alternateUrl(url: string): string {
   return /\/v1$/i.test(url) ? url.replace(/\/v1$/i, '') : `${url}/v1`;
 }
 
+export interface CompletionUsage { input: number; output?: number }
 export interface RequestOptions {
+  onUsage?: (usage: CompletionUsage) => void;
   signal?: AbortSignal;
   /** 人工审阅：保留提取后的正文原样（含空串）；HTTP/API 错误仍抛出。 */
   reviewResponse?: boolean;
@@ -124,9 +126,15 @@ async function withTimeout<T>(
   }
 }
 
-/**
- * 发起一次补全请求,返回文本内容。
- */
+function reportUsage(usage: any, opts: RequestOptions) {
+  if (!opts.onUsage || !usage) return;
+  const input = usage.prompt_tokens ?? usage.input_tokens;
+  const output = usage.completion_tokens ?? usage.output_tokens;
+  if (Number.isSafeInteger(input) && input >= 0)
+    opts.onUsage({ input, output: Number.isSafeInteger(output) && output >= 0 ? output : undefined });
+}
+
+/** 发起一次补全请求,返回文本内容。 */
 export async function requestCompletion(
   channel: ApiChannel,
   messages: ChatMsg[],
@@ -257,7 +265,7 @@ async function requestCompletionAtUrl(
 
     // 流式:按 SSE 增量拼接;非流式:直接解析 JSON。
     if (stream) {
-      const content = await readSseContent(resp);
+      const content = await readSseContent(resp, opts);
       return completionText(content, '副 API', opts);
     }
 
@@ -266,6 +274,7 @@ async function requestCompletionAtUrl(
       throw responseError(data.error);
     }
 
+    reportUsage(data?.usage, opts);
     const content = extractContent(data);
     return completionText(content, '副 API', opts);
   });
@@ -275,12 +284,13 @@ async function requestCompletionAtUrl(
  * 读取 SSE 流(text/event-stream),拼接 delta.content。
  * ST 的 generate 端点在 stream=true 时透传上游 SSE:每行 `data: {json}`,以 `data: [DONE]` 结束。
  */
-async function readSseContent(resp: Response): Promise<string> {
+async function readSseContent(resp: Response, opts: RequestOptions): Promise<string> {
   const reader = resp.body?.getReader();
   if (!reader) {
     // 无法流式读取(理论上不会):退回当作整体 JSON 处理
     const data = await resp.json().catch(() => null);
     if (data?.error) throw responseError(data.error);
+    reportUsage(data?.usage, opts);
     return data ? extractContent(data) : '';
   }
   const decoder = new TextDecoder();
@@ -294,6 +304,7 @@ async function readSseContent(resp: Response): Promise<string> {
     try {
       const json = JSON.parse(payload);
       if (json?.error) throw responseError(json.error);
+      reportUsage(json?.usage, opts);
       const delta = json?.choices?.[0]?.delta?.content ?? json?.choices?.[0]?.message?.content ?? json?.choices?.[0]?.text;
       if (typeof delta === 'string') out += delta;
     } catch (e) {

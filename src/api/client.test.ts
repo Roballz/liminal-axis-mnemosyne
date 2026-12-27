@@ -167,3 +167,16 @@ describe('event response review transport', () => {
     await expect(requestCompletion(channel, messages, { reviewResponse: true })).rejects.toThrow('503');
   });
 });
+
+describe('按请求读取实际用量', () => {
+  afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+  it.each([false, true])('兼容 JSON 和流式末尾的 usage，stream=%s', async stream => {
+    vi.spyOn(context, 'getContext').mockReturnValue({ getRequestHeaders: () => ({}) } as unknown as STContext);
+    const onUsage = vi.fn();
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(stream
+      ? 'data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: {"usage":{"prompt_tokens":123,"completion_tokens":12},"choices":[]}\n\ndata: [DONE]\n\n'
+      : '{"usage":{"input_tokens":123,"output_tokens":12},"choices":[{"message":{"content":"ok"}}]}')));
+    expect(await requestCompletion({ ...channel, stream }, [{ role: 'user', content: 'test' }], { onUsage })).toBe('ok');
+    expect(onUsage).toHaveBeenCalledWith({ input: 123, output: 12 });
+  });
+});

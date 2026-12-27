@@ -1,3 +1,4 @@
+import { cancelFilter, confirmFilter, filterDialog, lastFilter, resetFilter } from './floor-filter';
 import * as summaryTables from '@/mnemosyne/summary-tables';
 import * as bridge from '@/mnemosyne/bridge';
 import { summaryResponses, summaryResponseUi } from './summary-response';
@@ -7,7 +8,7 @@ import * as settings from '@/api/settings';
 import * as context from '@/st/context';
 import type { STContext, STMessage } from '@/st/context';
 import * as notices from '@/st/toast';
-import { recoverSummaryResponse, regenerateFloor, batchBackfill, batchState, cancelBatchBackfill, checkResummary, currentAutoSummaryPromise, currentSummaryPromise, engineState, handleGenerationIntercept, maybeSummarizePrevAi, syncHiddenNow, openingPendingFloor, planBatches, summarizeFloor as prepareSummaryFloor, summarizeSelected as prepareSelected, resummarizeNow, draftFloorCorrection, draftHigherCorrection } from './engine';
+import { trialFloor, recoverSummaryResponse, regenerateFloor, batchBackfill, batchState, cancelBatchBackfill, checkResummary, currentAutoSummaryPromise, currentSummaryPromise, engineState, handleGenerationIntercept, maybeSummarizePrevAi, syncHiddenNow, openingPendingFloor, planBatches, summarizeFloor as prepareSummaryFloor, summarizeSelected as prepareSelected, resummarizeNow, draftFloorCorrection, draftHigherCorrection } from './engine';
 import { selectInjectionNodes } from './inject';
 import { buildBatchThinking, buildResummaryPrompt, buildSummaryThinking, JAILBREAK_PROMPT, RESUMMARY_CHECKLIST, RULE_SUMMARY_COMPOSITION, SUMMARY_PROMPT } from './prompts';
 import { renderSourceHints, SOURCE_HINTS_HEADER } from './sourceHints';
@@ -1607,5 +1608,221 @@ describe('逐层修订的 AI 草稿', () => {
     await expect(draftFloorCorrection(0, () => true)).rejects.toThrow('已改变');
     expect(first.text).toBe('An existing summary.');
     expect(engineState.running).toBe(false);
+  });
+});
+
+describe('单楼两步筛选', () => {
+  const original = settings.apiSettings.floorFilter;
+  const retries = settings.apiSettings.summaryMaxRetries;
+  const pick = JSON.stringify({ 人物: ['P1'], 物品: ['I1'], 地点: ['L1'] });
+  const empty = JSON.stringify({ 人物: [], 物品: [], 地点: [] });
+  const main = () => vi.mocked(client.requestViaMainApi);
+  const texts = (n: number) => main().mock.calls[n][0].map(m => m.content).join('\n');
+  let chat: STMessage[];
+  beforeEach(() => {
+    settings.apiSettings.floorFilter = { enabled: true, continuous: false, channelId: '' };
+    settings.apiSettings.summaryMaxRetries = 0;
+    const old = leaf();
+    old.delta = {
+      npcs: { add: [
+        { name: '甲守卫', aliases: ['甲哥'], outfit: '甲号长袍' },
+        { name: '乙信使', aliases: ['乙乙'], outfit: '乙号短衣' },
+      ] },
+      items: { add: [
+        { name: '旧钥匙', desc: '空心细柄' }, { name: '铜钱', desc: '圆形方孔' },
+        { name: '隐匿挂件', desc: '隐藏条目详情', hidden: true },
+      ] },
+      scenes: { add: [{ path: ['北城'], desc: '高墙围绕北城' }, { path: ['东镇'], desc: '低墙围绕东镇' }] },
+      lifeDetails: { add: [{ subject: '甲守卫', text: '爱喝茶' }, { subject: '乙信使', text: '只喝水' }] },
+    };
+    chat = [message(true, { mes: '上轮问题' }), message(false, { mes: '上轮回应', extra: { bbs_leaf: old } }),
+      message(true, { mes: '本轮问题' }), message(false, { mes: '本轮回应' })];
+    useChat(chat);
+  });
+  afterEach(() => {
+    resetFilter();
+    settings.apiSettings.floorFilter = original;
+    settings.apiSettings.summaryMaxRetries = retries;
+  });
+  async function review() {
+    for (let i = 0; i < 80 && filterDialog.value?.stage !== '待确认'; i++) await Promise.resolve();
+    expect(filterDialog.value?.stage, engineState.lastError).toBe('待确认');
+    return filterDialog.value!;
+  }
+  it('确认前只发精简目录，人工补选与取消决定第二次材料和生活档案短编号', async () => {
+    const world = vi.mocked(context.getCheckWorldInfo);
+    main().mockResolvedValueOnce(pick).mockResolvedValueOnce(JSON.stringify({ ...summary,
+      lifeDetails: { update: [{ id: 'd1', text: '改喝牛奶' }] },
+      npcs: { update: [{ name: '乙信使', outfit: '新衣' }] }, items: { add: [{ name: '新信件' }] } }));
+    const run = summarizeFloor(3);
+    const r = await review();
+    expect(main()).toHaveBeenCalledOnce();
+    expect(world).not.toHaveBeenCalled();
+    expect(chat[3].extra?.bbs_leaf).toBeUndefined();
+    expect(r.rows.map(row => row.name)).not.toContain('隐匿挂件');
+    expect(r.suggested).toEqual(new Set(['P1','I1','L1']));
+    for (const label of ['上轮问题','上轮回应','本轮问题','本轮回应','甲哥','乙乙','旧钥匙','铜钱','东镇']) expect(texts(0)).toContain(label);
+    for (const label of ['甲号长袍','空心细柄','只喝水','隐藏条目详情','低墙围绕东镇',leaf().text]) expect(texts(0)).not.toContain(label);
+    const town = r.rows.find(row => row.name === '东镇')!;
+    confirmFilter(r, new Set(['P2','I2',town.id]));
+    confirmFilter(r, new Set());
+    await run;
+    expect(engineState.lastError).toBe('');
+    expect(main()).toHaveBeenCalledTimes(2);
+    expect(r.stage).toBe('完成');
+    for (const label of ['甲守卫','乙号短衣','圆形方孔','只喝水','低墙围绕东镇','〔索引〕']) expect(texts(1)).toContain(label);
+    for (const label of ['甲号长袍','空心细柄','爱喝茶','高墙围绕北城','隐匿挂件','隐藏条目详情']) expect(texts(1)).not.toContain(label);
+    const written = chat[3].extra!.bbs_leaf!;
+    expect(written.text).toBe(summary.summary);
+    expect(written.delta.lifeDetails?.update?.[0].id).toContain('first-page');
+    expect(memory.lifeDetails.map(row => row.text)).toEqual(['爱喝茶', '改喝牛奶']);
+  });
+  it('自动单楼同样等待确认，取消不会发第二步、隐藏楼层或生成恢复记录', async () => {
+    chat.push(message(true));
+    main().mockResolvedValueOnce(pick);
+    const before = JSON.stringify(chat);
+    const run = maybeSummarizePrevAi(false);
+    const report = await review();
+    cancelFilter(report);
+    await run;
+    expect(main()).toHaveBeenCalledOnce();
+    expect(report.stage).toBe('已取消');
+    expect(summaryResponses).toHaveLength(0);
+    expect(engineState.running).toBe(false);
+    expect(JSON.stringify(chat)).toBe(before);
+  });
+  it('主 API 尚未返回时取消也释放任务，晚到的选项不再弹窗', async () => {
+    let finish!: (raw: string) => void;
+    main().mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const run = summarizeFloor(3);
+    for (let i = 0; i < 60 && !filterDialog.value; i++) await Promise.resolve();
+    expect(filterDialog.value?.stage).toBe('筛选中');
+    cancelFilter();
+    await run;
+    expect(engineState.running).toBe(false);
+    finish(pick);
+    await Promise.resolve();
+    expect(filterDialog.value).toBeNull();
+    expect(main()).toHaveBeenCalledOnce();
+  });
+  it.each(['swipe','正文','隐藏','频道','切聊天'])('审核中改变%s会中止旧选择', async source => {
+    main().mockResolvedValueOnce(empty);
+    const run = summarizeFloor(3);
+    const report = await review();
+    if (source === 'swipe') chat[3].swipe_id = 2;
+    if (source === '正文') chat[1].mes += '变化';
+    if (source === '隐藏') memory.items.push({ name: '铜钱', hidden: true } as typeof memory.items[number]);
+    if (source === '频道') settings.apiSettings.floorFilter.channelId = 'gone';
+    if (source === '切聊天') useChat(chat.slice());
+    confirmFilter(report, report.selected);
+    await run;
+    expect(report.stage).toBe('失败');
+    expect(main()).toHaveBeenCalledOnce();
+    expect(chat[3].extra?.bbs_leaf).toBeUndefined();
+  });
+  it('连发只用于正式操作，第二次解析失败仅重试摘要', async () => {
+    settings.apiSettings.floorFilter.continuous = true;
+    settings.apiSettings.summaryMaxRetries = 1;
+    main().mockResolvedValueOnce(pick).mockResolvedValueOnce('malformed');
+    await summarizeFloor(3);
+    expect(main()).toHaveBeenCalledTimes(3);
+    expect(texts(1)).toBe(texts(2));
+    expect(lastFilter.value?.second).toHaveLength(2);
+    expect(filterDialog.value).toBeNull();
+    expect(chat[3].extra?.bbs_leaf?.text).toBe(summary.summary);
+  });
+  it('历史楼试跑排除未来档案、始终停顿、不改旧叶或返回记录', async () => {
+    settings.apiSettings.floorFilter.continuous = true;
+    const old = { ...leaf(), id: 'old' };
+    const future = { ...leaf(), id: 'later', delta: { npcs: { add: [{ name: '未来的角色' }] } } };
+    chat[3].extra = { bbs_leaf: old };
+    chat.push(message(false, { mes: '未来的正文', extra: { bbs_leaf: future } }));
+    const before = JSON.stringify(chat);
+    main().mockResolvedValueOnce(pick);
+    const run = trialFloor(3);
+    const r = await review();
+    expect(r.trial).toBe(true);
+    confirmFilter(r, r.selected);
+    await run;
+    expect(r.result).toContain(summary.summary);
+    expect(texts(0) + texts(1)).not.toMatch(/未来的(角色|正文)/);
+    expect(chat[3].extra.bbs_leaf).toBe(old);
+    expect(JSON.stringify(chat)).toBe(before);
+    expect(summaryResponses).toHaveLength(0);
+    expect(filterDialog.value).toBe(r);
+  });
+  it('第一步可走独立副渠道，第二步沿用正式重摘渠道并记录实际用量', async () => {
+    const c = { ...settings.newChannel(), model: 'selector', url: 'https://synthetic.invalid' };
+    const aux = vi.spyOn(client, 'requestCompletion').mockImplementation(async (_, __, opts) => {
+      opts?.onUsage?.({ input: 321, output: 18 });
+      return pick;
+    });
+    settings.apiSettings.channels.push(c);
+    settings.apiSettings.floorFilter.channelId = c.id;
+    settings.apiSettings.floorFilter.continuous = true;
+    const old = { ...leaf(), id: 'old' };
+    chat[3].extra = { bbs_leaf: old };
+    try {
+      expect(await regenerateFloor(3)).toBe(true);
+      expect(aux).toHaveBeenCalledOnce();
+      expect(main()).toHaveBeenCalledOnce();
+      expect(lastFilter.value?.first?.usage).toEqual({ input: 321, output: 18 });
+      expect(lastFilter.value?.second[0].estimate).toBeGreaterThan(100);
+      expect(chat[3].extra.bbs_leaf).toMatchObject({ id: 'old', text: summary.summary });
+    } finally { settings.apiSettings.channels.pop(); }
+  });
+  it('批量补摘失败转逐楼也不启用筛选', async () => {
+    chat.push(message(true), message());
+    main().mockResolvedValueOnce('bad batch');
+    expect(await batchBackfill({ floors: [3, 5] })).toMatchObject({ done: 2 });
+    expect(main()).toHaveBeenCalledTimes(3);
+    expect(lastFilter.value).toBeNull();
+    expect(texts(1)).toContain('甲号长袍');
+  });
+  it('移动已展开的地点不得连带改写未展开的下级', async () => {
+    chat[1].extra!.bbs_leaf!.delta.scenes!.add!.push({ path: ['北城', '城门'], desc: '城门建筑' });
+    settings.apiSettings.floorFilter.continuous = true;
+    main().mockImplementationOnce(async msgs => {
+      const id = msgs[1].content.match(/(L[0-9]+) 北城\n/)![1];
+      return JSON.stringify({ 人物: [], 物品: [], 地点: [id] });
+    }).mockResolvedValueOnce(JSON.stringify({ ...summary,
+      scenes: { reparent: [{ node: ['北城'], newPath: ['大区', '北城'] }] } }));
+    await summarizeFloor(3);
+    expect(engineState.lastError).toContain('北城 › 城门');
+    expect(chat[3].extra?.bbs_leaf).toBeUndefined();
+  });
+  it('独立筛选渠道删除后不回落到主渠道', async () => {
+    settings.apiSettings.floorFilter.channelId = 'deleted';
+    await summarizeFloor(3);
+    expect(main()).not.toHaveBeenCalled();
+    expect(engineState.lastError).toContain('渠道已失效');
+  });
+  it.each(['{}', '{"人物":["I1"],"物品":[],"地点":[]}', '{"人物":[],"物品":["I30"],"地点":[]}'])('无效筛选不得回落到全量 %s', async invalid => {
+    main().mockResolvedValueOnce(invalid);
+    settings.apiSettings.floorFilter.continuous = true;
+    await summarizeFloor(3);
+    expect(main()).toHaveBeenCalledOnce();
+    expect(lastFilter.value?.stage).toBe('失败');
+    expect(filterDialog.value?.raw).toBe(invalid);
+  });
+  it.each([
+    { items: { update: [{ name: '铜钱', qty: 3 }] } },
+    { items: { add: [{ name: '隐匿挂件' }] } },
+    { npcs: { add: [{ name: '甲哥' }] } },
+    { npcs: { remove: ['乙信使'] } },
+    { scenes: { update: [{ path: ['北城'], desc: '错误变化' }] } },
+  ])('拒写未展开条目，修正原返回后可复用 %j', async delta => {
+    const old = { ...leaf(), id: 'old' };
+    chat[3].extra = { bbs_leaf: old };
+    settings.apiSettings.floorFilter.continuous = true;
+    main().mockResolvedValueOnce(empty).mockResolvedValueOnce(JSON.stringify({ ...summary, ...delta }));
+    expect(await regenerateFloor(3)).toBe(false);
+    expect(engineState.lastError).toContain('已阻止覆盖');
+    expect(chat[3].extra.bbs_leaf).toBe(old);
+    const record = summaryResponses[0];
+    await expect(recoverSummaryResponse(record, JSON.stringify({ ...summary, ...delta }))).rejects.toThrow('已阻止覆盖');
+    await recoverSummaryResponse(record, JSON.stringify(summary));
+    expect(main()).toHaveBeenCalledTimes(2);
+    expect(chat[3].extra.bbs_leaf?.text).toBe(summary.summary);
   });
 });

@@ -151,3 +151,18 @@ it.each([true, false])('旧场景开关 %s 迁移到两组偏好，关闭隐藏�
   expect(settings.apiSettings.vector.recall).toMatchObject({ localContextEnabled: !enabled, rrfContextEnabled: enabled,
     localParticipantWeight: 0, rrfAssociationBoost: .25, rrfBm25Exemption: 3, rrfOtherEmbeddingThreshold: .83 });
 });
+it('旧设置升级默认单次，主动开启筛选后默认停顿，独立渠道与连发选择可保存', async () => {
+  mock.ctx.extensionSettings.mnemosyne_daily = { enabled: true };
+  let settings = await import('./settings');
+  settings.hydrateSettings();
+  expect(settings.apiSettings.floorFilter).toEqual({ enabled: false, continuous: false, channelId: '' });
+  settings.apiSettings.floorFilter.enabled = true;
+  expect(settings.apiSettings.floorFilter.continuous).toBe(false);
+  Object.assign(settings.apiSettings.floorFilter, { continuous: true, channelId: 'select' });
+  await (await import('vue')).nextTick();
+  settings.flushSettingsNow();
+  vi.resetModules();
+  settings = await import('./settings');
+  settings.hydrateSettings();
+  expect(settings.apiSettings.floorFilter).toEqual({ enabled: true, continuous: true, channelId: 'select' });
+});

@@ -844,6 +844,7 @@ interface BuildArgs {
   sceneFocus: SceneFocus | null;
   /** 主角及主要角色的生活小档案(当前已记录;供人物核对、查重与 d 序号指代) */
   lifeDetails: MemLifeDetail[];
+  directory?: { people: string; items: string; places: string };
   /** 现有物品名列表 */
   items: ItemDelta[];
   /** 重摘旧楼也遵守物品页当前的可见性，不从当前物品取任何描述或数量。 */
@@ -1192,6 +1193,17 @@ const LIFE_DETAILS_PROTOCOL_SUPPLEMENT = `【柏宝书生活小档案兼容协�
 
 ${RULE_LIFE_DETAILS}`;
 
+export function hiddenSummaryItems(items: BuildArgs['items'], current: BuildArgs['itemVisibility']) {
+  const hidden = new Set<string>();
+  for (const item of items) if (item.hidden) hidden.add(item.name.trim().toLowerCase());
+  for (const item of current ?? []) {
+    const key = item.name.trim().toLowerCase();
+    if (item.hidden) hidden.add(key);
+    else hidden.delete(key);
+  }
+  return hidden;
+}
+
 /** 自定义模板留在 user，引用上方模板的兼容协议放到其后的 system 消息。 */
 export function buildSummaryPrompt(a: BuildArgs) {
   const custom = apiSettings.prompts.summary.trim();
@@ -1200,13 +1212,7 @@ export function buildSummaryPrompt(a: BuildArgs) {
   const varsBlock = renderVarsState(a.varsState);
   // Use the same name identity as itemId. Keep this out of fmtItems: the
   // narrative model still has its own keyword-triggered visibility policy.
-  const hidden = new Set<string>();
-  for (const item of a.items) if (item.hidden) hidden.add(item.name.trim().toLowerCase());
-  for (const item of a.itemVisibility ?? []) {
-    const key = item.name.trim().toLowerCase();
-    if (item.hidden) hidden.add(key);
-    else hidden.delete(key);
-  }
+  const hidden = hiddenSummaryItems(a.items, a.itemVisibility);
   const visible = (item: { name: string }) => !hidden.has(item.name.trim().toLowerCase());
   const macros = {
     user: a.user || '主角',
@@ -1215,10 +1221,10 @@ export function buildSummaryPrompt(a: BuildArgs) {
     state_time: a.time || '(未知)',
     state_location: a.location || '(未知)',
     protagonist_block: fmtProtagonist(a.protagonist),
-    items_block: fmtItems(hidden.size ? a.items.filter(visible) : a.items),
+    items_block: a.directory?.items ?? fmtItems(hidden.size ? a.items.filter(visible) : a.items),
     itemlog_block: fmtItemLog(hidden.size ? a.itemLog.filter(visible) : a.itemLog),
-    scenes_block: fmtScenes(a.scenes),
-    npcs_block: fmtNpcs(a.npcs),
+    scenes_block: a.directory?.places ?? fmtScenes(a.scenes),
+    npcs_block: a.directory?.people ?? fmtNpcs(a.npcs),
     plans_block: fmtPlans(a.openPlans),
     resolved_plans_block: fmtResolvedPlans(a.resolvedPlans),
     scenefocus_block: fmtSceneFocus(a.sceneFocus),

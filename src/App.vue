@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import EventMembershipDialog from "@/components/EventMembershipDialog.vue";
+import FloorFilterDialog from "@/components/FloorFilterDialog.vue";
 import SummaryResponsePanel from "@/components/SummaryResponsePanel.vue";
 import SummaryEditPrompt from '@/components/SummaryEditPrompt.vue';
 import Icon from '@/components/Icon.vue';
@@ -94,6 +95,7 @@ const windowStyle = computed(() => {
     <SummaryEditPrompt />
     <EventMembershipDialog />
     <SummaryResponsePanel dialog-only />
+    <FloorFilterDialog />
     <!-- 悬浮球:留在 shadow 内才能用 --bbs-* 主题变量;自身 position:fixed 贴边,不受 host 影响 -->
     <FloatingOrb v-if="ui.showOrb" />
     <Transition name="bbs-fade">
