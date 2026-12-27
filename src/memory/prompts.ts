@@ -844,10 +844,11 @@ interface BuildArgs {
   sceneFocus: SceneFocus | null;
   /** 主角及主要角色的生活小档案(当前已记录;供人物核对、查重与 d 序号指代) */
   lifeDetails: MemLifeDetail[];
-  directory?: { people: string; items: string; places: string };
+  /** 两步摘要按最终选择准备好的目录与物品日志。 */
+  directory?: { people: string; items: string; itemLog: string; places: string };
   /** 现有物品名列表 */
   items: ItemDelta[];
-  /** 重摘旧楼也遵守物品页当前的可见性，不从当前物品取任何描述或数量。 */
+  /** 单步摘要重摘旧楼也遵守物品页当前的可见性，不从当前物品取任何描述或数量。 */
   itemVisibility?: readonly Pick<ItemDelta, 'name' | 'hidden'>[];
   /** 近期物品变动日志(已结算的账,防重复结算用) */
   itemLog: ItemLogEntry[];
@@ -1204,16 +1205,25 @@ export function hiddenSummaryItems(items: BuildArgs['items'], current: BuildArgs
   return hidden;
 }
 
+function summaryItemBlocks(a: BuildArgs) {
+  if (a.directory) return a.directory;
+  // Use the same name identity as itemId. Keep this out of fmtItems: the
+  // narrative model still has its own keyword-triggered visibility policy.
+  const hidden = hiddenSummaryItems(a.items, a.itemVisibility);
+  const visible = (item: { name: string }) => !hidden.has(item.name.trim().toLowerCase());
+  return {
+    items: fmtItems(hidden.size ? a.items.filter(visible) : a.items),
+    itemLog: fmtItemLog(hidden.size ? a.itemLog.filter(visible) : a.itemLog),
+  };
+}
+
 /** 自定义模板留在 user，引用上方模板的兼容协议放到其后的 system 消息。 */
 export function buildSummaryPrompt(a: BuildArgs) {
   const custom = apiSettings.prompts.summary.trim();
   const summaryWords = currentVerbosity().summaryWords;
   const varsEnabled = hasVars(a);
   const varsBlock = renderVarsState(a.varsState);
-  // Use the same name identity as itemId. Keep this out of fmtItems: the
-  // narrative model still has its own keyword-triggered visibility policy.
-  const hidden = hiddenSummaryItems(a.items, a.itemVisibility);
-  const visible = (item: { name: string }) => !hidden.has(item.name.trim().toLowerCase());
+  const itemBlocks = summaryItemBlocks(a);
   const macros = {
     user: a.user || '主角',
     char: a.char || '角色',
@@ -1221,8 +1231,8 @@ export function buildSummaryPrompt(a: BuildArgs) {
     state_time: a.time || '(未知)',
     state_location: a.location || '(未知)',
     protagonist_block: fmtProtagonist(a.protagonist),
-    items_block: a.directory?.items ?? fmtItems(hidden.size ? a.items.filter(visible) : a.items),
-    itemlog_block: fmtItemLog(hidden.size ? a.itemLog.filter(visible) : a.itemLog),
+    items_block: itemBlocks.items,
+    itemlog_block: itemBlocks.itemLog,
     scenes_block: a.directory?.places ?? fmtScenes(a.scenes),
     npcs_block: a.directory?.people ?? fmtNpcs(a.npcs),
     plans_block: fmtPlans(a.openPlans),

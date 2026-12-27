@@ -3,7 +3,7 @@ import type { ChatMsg, CompletionUsage } from '@/api/client';
 import { resolveFilterSender, type TaskSender } from '@/api/taskSender';
 import { createNpcPresenceClassifier, type deriveMemory, itemId, npcId, sceneId } from './apply';
 import { extractJsonObject } from './json';
-import { fmtItems, fmtNpcs, fmtScenes, hiddenSummaryItems } from './prompts';
+import { fmtItemLog, fmtItems, fmtNpcs, fmtScenes, hiddenSummaryItems } from './prompts';
 import type { MemItem, NpcPresence, StoredDelta } from './types';
 
 type State = ReturnType<typeof deriveMemory>;
@@ -76,7 +76,7 @@ export function createReport(scope: string, floor: number, trial: boolean, summa
 
 const brief = (s = '', limit = 42) => s.trim().replace(/\s+/g, ' ').slice(0, limit);
 const hints = (...pieces: (string | undefined)[]) => pieces.filter(Boolean).join(' · ');
-export function makeCatalog(state: State, hidden: Set<string>): FilterRow[] {
+export function makeCatalog(state: State): FilterRow[] {
   const where = createNpcPresenceClassifier(state.scenes, state.state.location, state.state.locationPath, state.npcs);
   const rows: FilterRow[] = [];
   for (const n of state.npcs) {
@@ -87,9 +87,9 @@ export function makeCatalog(state: State, hidden: Set<string>): FilterRow[] {
   }
   let i = 0;
   for (const item of state.items) {
-    if (hidden.has(item.name.trim().toLowerCase())) continue;
-    rows.push({ id: 'I' + (++i), key: item.id, kind: '物品', name: item.name, keywords: item.keywords?.join('、'),
-      hint: hints(brief(item.keywords?.join('、'), 60), brief(item.holder), item.carried === false ? brief(item.location) : '') });
+    const keywords = item.keywords?.join('、');
+    rows.push({ id: 'I' + (++i), key: item.id, kind: '物品', name: item.name, keywords,
+      hint: hints(brief(keywords, 60), brief(item.holder), item.carried === false ? brief(item.location) : '') });
   }
   const places = state.scenes.map(s => ({ key: s.id, name: s.path.join(' › ') }));
   places.sort((a, b) => a.name.localeCompare(b.name));
@@ -211,7 +211,9 @@ export function selectedDirectory(state: State, report: FilterReport) {
   const lifeDetails = state.lifeDetails.filter(d => !d.subject || d.subject === 'user' ||
     !peopleMap.has(npcId(d.subject)) || selected.has(npcId(d.subject)));
   const join = (block: string[]) => block.join('\n') || '  (无)';
-  return { directory: { people: join(people), items: join(items), places: join(places) }, lifeDetails, selected };
+  // 两步摘要的物品详情和日志共用最终选择，隐藏物品也只在选中后展开。
+  const itemLog = fmtItemLog(state.itemLog.filter(e => selected.has(itemId(e.name))));
+  return { directory: { people: join(people), items: join(items), itemLog, places: join(places) }, lifeDetails, selected };
 }
 
 /** Check canonicalized operations, including legacy aliases such as item/id and stable detail references.

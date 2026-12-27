@@ -105,7 +105,7 @@ function saveEdit() {
       </div>
     </div>
     <SummaryOnlyNotice subject="物品清单与变动" />
-    <p class="bbs-item-desc">★ 常驻完整设定。隐藏物品不随清单和变动日志发给摘要模型，正文生成时仅关键词命中才注入。两种模式互斥，正文注入仍受物品总开关控制。</p>
+    <p class="bbs-item-desc">★ 常驻完整设定。隐藏物品参与两步筛选，选中后才展开详情和变动日志，未选中只列名称。单步摘要仍排除隐藏物品。正文生成时仅关键词命中才注入。两种模式互斥，正文注入仍受物品总开关控制。</p>
     <p class="bbs-item-desc">修改模式立即生效，点击右上角刷新后才重新分组。</p>
 
     <div v-if="adding" class="bbs-additem">
@@ -142,7 +142,7 @@ function saveEdit() {
               <Icon name="star" />
             </button>
             <button class="bbs-item-act" :class="{ 'is-selected': it.hidden }" type="button"
-              :aria-pressed="!!it.hidden" :title="it.hidden ? '取消隐藏' : '隐藏，摘要不发送，正文仅关键词命中时注入'"
+              :aria-pressed="!!it.hidden" :title="it.hidden ? '取消隐藏' : '隐藏，单步摘要不发送，两步摘要按选择展开，正文仅关键词命中时注入'"
               @click="toggleMode(it.name, 'hidden', !it.hidden)">
               <Icon :name="it.hidden ? 'eye-off' : 'eye'" />
             </button>

@@ -1630,7 +1630,8 @@ describe('单楼两步筛选', () => {
       ] },
       items: { add: [
         { name: '旧钥匙', desc: '空心细柄' }, { name: '铜钱', desc: '圆形方孔' },
-        { name: '隐匿挂件', desc: '隐藏条目详情', hidden: true },
+        { name: '隐匿挂件', desc: '隐藏条目详情', hidden: true, keywords: ['月牙坠'], holder: '甲守卫',
+          history: '旧城购入', carried: false, location: '北屋木匣', qty: 2 },
       ] },
       scenes: { add: [{ path: ['北城'], desc: '高墙围绕北城' }, { path: ['东镇'], desc: '低墙围绕东镇' }] },
       lifeDetails: { add: [{ subject: '甲守卫', text: '爱喝茶' }, { subject: '乙信使', text: '只喝水' }] },
@@ -1659,7 +1660,9 @@ describe('单楼两步筛选', () => {
     expect(main()).toHaveBeenCalledOnce();
     expect(world).not.toHaveBeenCalled();
     expect(chat[3].extra?.bbs_leaf).toBeUndefined();
-    expect(r.rows.map(row => row.name)).not.toContain('隐匿挂件');
+    expect(r.rows.find(row => row.name === '隐匿挂件')).toMatchObject({ id: 'I3', keywords: '月牙坠' });
+    expect(texts(0)).toContain('I3 隐匿挂件 月牙坠 · 甲守卫 · 北屋木匣');
+    expect(texts(0)).not.toMatch(/旧城购入|隐匿挂件 获得/);
     expect(r.suggested).toEqual(new Set(['P1','I1','L1']));
     for (const label of ['上轮问题','上轮回应','本轮问题','本轮回应','甲哥','乙乙','旧钥匙','铜钱','东镇']) expect(texts(0)).toContain(label);
     for (const label of ['甲号长袍','空心细柄','只喝水','隐藏条目详情','低墙围绕东镇',leaf().text]) expect(texts(0)).not.toContain(label);
@@ -1671,11 +1674,54 @@ describe('单楼两步筛选', () => {
     expect(main()).toHaveBeenCalledTimes(2);
     expect(r.stage).toBe('完成');
     for (const label of ['甲守卫','乙号短衣','圆形方孔','只喝水','低墙围绕东镇','〔索引〕']) expect(texts(1)).toContain(label);
-    for (const label of ['甲号长袍','空心细柄','爱喝茶','高墙围绕北城','隐匿挂件','隐藏条目详情']) expect(texts(1)).not.toContain(label);
+    expect(texts(1)).toContain('〔索引〕隐匿挂件');
+    for (const label of ['甲号长袍','空心细柄','爱喝茶','高墙围绕北城','隐匿挂件 获得','隐藏条目详情','月牙坠','旧城购入','北屋木匣']) expect(texts(1)).not.toContain(label);
     const written = chat[3].extra!.bbs_leaf!;
     expect(written.text).toBe(summary.summary);
     expect(written.delta.lifeDetails?.update?.[0].id).toContain('first-page');
     expect(memory.lifeDetails.map(row => row.text)).toEqual(['爱喝茶', '改喝牛奶']);
+  });
+  it.each([false, true])('隐藏物品可手动补选或直接连发，详情和日志一同展开，保留隐藏标记（连发 %s）', async continuous => {
+    settings.apiSettings.floorFilter.continuous = continuous;
+    const pickHidden = JSON.stringify({ 人物: [], 物品: ['I3'], 地点: [] });
+    main().mockResolvedValueOnce(continuous ? pickHidden : empty).mockResolvedValueOnce(JSON.stringify({
+      ...summary, items: { update: [{ name: '隐匿挂件', qty: 1, hidden: false }] },
+    }));
+    const run = summarizeFloor(3);
+    if (!continuous) {
+      const report = await review();
+      expect(report.suggested.size).toBe(0);
+      confirmFilter(report, new Set(['I3']));
+    }
+    await run;
+    expect(engineState.lastError).toBe('');
+    expect(main()).toHaveBeenCalledTimes(2);
+    expect(texts(1)).toContain('隐匿挂件 ×2 [存:北屋木匣] —— 隐藏条目详情');
+    expect(texts(1)).toContain('持有人:甲守卫；关键词:月牙坠；历史起源:旧城购入');
+    expect(texts(1)).toContain('隐匿挂件 获得(×2)');
+    expect(texts(1)).not.toMatch(/〔索引〕隐匿挂件|铜钱 获得|旧钥匙 获得/);
+    expect(memory.items.find(it => it.name === '隐匿挂件')).toMatchObject({ qty: 1, hidden: true });
+  });
+  it('手动取消模型推荐的隐藏物品时，自定义模板也只收到名称索引', async () => {
+    const previous = settings.apiSettings.prompts.summary;
+    settings.apiSettings.prompts.summary = '{{items_block}}\n{{itemlog_block}}';
+    try {
+      main().mockResolvedValueOnce(JSON.stringify({ 人物: [], 物品: ['I3'], 地点: [] }));
+      const run = summarizeFloor(3);
+      const report = await review();
+      expect(report.selected.has('I3')).toBe(true);
+      confirmFilter(report, new Set());
+      await run;
+      expect(texts(1)).toContain('〔索引〕隐匿挂件');
+      expect(texts(1)).not.toMatch(/隐匿挂件 获得|隐藏条目详情|月牙坠|旧城购入|北屋木匣/);
+    } finally { settings.apiSettings.prompts.summary = previous; }
+  });
+  it('关闭两步筛选后单楼摘要仍排除隐藏物品和日志', async () => {
+    settings.apiSettings.floorFilter.enabled = false;
+    await summarizeFloor(3);
+    expect(main()).toHaveBeenCalledOnce();
+    expect(texts(0)).toContain('铜钱 获得');
+    expect(texts(0)).not.toMatch(/隐匿挂件|隐藏条目详情|月牙坠|旧城购入|北屋木匣/);
   });
   it('自动单楼同样等待确认，取消不会发第二步、隐藏楼层或生成恢复记录', async () => {
     chat.push(message(true));

@@ -1027,7 +1027,7 @@ function exportPublicApiDocument() {
             <span class="bbs-field-label">第一步 · 筛选渠道</span>
             <BbsSelect v-model="apiSettings.floorFilter.channelId" :options="filterChannels" aria-label="第一步筛选渠道" />
           </div>
-          <p class="bbs-field-hint">发送上轮和本轮正文、主角与位置线索、精简目录。隐藏物品不列入目录。筛选失败时停止，可重新发起。</p>
+          <p class="bbs-field-hint">发送上轮和本轮正文、主角与位置线索、精简目录。隐藏物品也列入目录，第二步只展开选中物品的详情和变动日志。筛选失败时停止，可重新发起。</p>
           <label class="bbs-switch-row">
             <span class="bbs-field-label">筛选后直接发送摘要</span>
             <input v-model="apiSettings.floorFilter.continuous" type="checkbox" class="bbs-checkbox" />

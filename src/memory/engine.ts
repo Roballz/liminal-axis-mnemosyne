@@ -16,7 +16,7 @@ import type { STContext, STMessage, WorldInfoEntry } from '@/st/context';
 import { getContext, getCheckWorldInfo, getEjsTemplate, setMessageText } from '@/st/context';
 import { chatRenderBatch } from '@/st/render-batch';
 import { toast } from '@/st/toast';
-import { addSummary, createNpcPresenceClassifier, deriveMemory, finalizeDelta, fmtVarOpsInline, getLeaf, invalidateSummaryAncestors, itemChangesOf, itemId, leafValid, makeLeafId, pruneBrokenComps, syncItemLogFromMessage } from './apply';
+import { addSummary, createNpcPresenceClassifier, deriveMemory, finalizeDelta, fmtVarOpsInline, getLeaf, invalidateSummaryAncestors, itemChangesOf, leafValid, makeLeafId, pruneBrokenComps, syncItemLogFromMessage } from './apply';
 import { extractJsonObject } from './json';
 import { clearInjection, refreshInjection, renderHistoryNodes, selectHistoryNodesBefore } from './inject';
 import { buildBatchSummaryPrompt, buildBatchThinking, buildCharCardSystem, buildPersonaSystem, buildResummaryPrompt, buildSummaryPrompt, buildSummaryThinking, buildWorldInfoSystem, fmtItemLogInline, JAILBREAK_PROMPT, selectRecentResolvedPlans } from './prompts';
@@ -1429,7 +1429,7 @@ async function summarizeFloorWork(
   let step: ReturnType<typeof selectedDirectory> | undefined;
   if (report && hidden) {
     const { previous, current } = selectorText(chat, targets);
-    report.rows = makeCatalog(state, hidden);
+    report.rows = makeCatalog(state);
     const first = filterMessages(report.rows, state, ctx.name1, previous, current);
     options.onRequestStart?.();
     await requestFilter(report, first, !report.trial && continuous, responseGuard);
@@ -1441,8 +1441,7 @@ async function summarizeFloorWork(
   }
   // Keep d1… mapped to exactly the displayed subset. The underlying replay is untouched.
   const selected = step?.selected;
-  const preparedState = step && selected ? { ...state, lifeDetails: step.lifeDetails,
-    itemLog: state.itemLog.filter(e => selected.has(itemId(e.name))) } : state;
+  const preparedState = step ? { ...state, lifeDetails: step.lifeDetails } : state;
   const { prompt, charCard, persona, worldInfo, stateBefore, events } = await floorSummaryContext(chat, aiFloor, targets, mnEvidence?.view,
     { nodes, state: preparedState, directory: step?.directory });
 
