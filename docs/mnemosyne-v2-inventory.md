@@ -1,8 +1,8 @@
 # Mnemosyne v2 · 日用功能盘点与取舍建议
 
-2026-12-26 更新 · 讨论版。日用基线 [v1.4.92 · 1b46d7e](https://github.com/Roballz/liminal-axis-mnemosyne/tree/1b46d7eb972d9874ba8029b60c6c131c5189c76d)（`work/daily-memory-mvp-baibai`）。本表以该提交的代码为准，不用旧说明推断当前行为。日用现状中的数值为代码常量或出厂默认值，个人配置与 v2 新默认值另行标明。
+2026-12-27 更新 · 讨论版。日用基线 [v1.4.92 · 1b46d7e](https://github.com/Roballz/liminal-axis-mnemosyne/tree/1b46d7eb972d9874ba8029b60c6c131c5189c76d)（`work/daily-memory-mvp-baibai`）。本表以该提交的代码为准，不用旧说明推断当前行为。日用现状中的数值为代码常量或出厂默认值，个人配置与 v2 新默认值另行标明。
 
-**先读[首版设计共识](mnemosyne-v2-design.md)。** 已确定世界地图双入口、生活小档案集中管理及个人视图、摘要三视图沿用既有压缩。2026-12-21 已确认 [B 楼层审核与批量修订](mnemosyne-v2-floor-review.md)、[C 摘要、合并与批量修订](mnemosyne-v2-summary.md)和 [D 模型输入、填表与返回审核](mnemosyne-v2-generation.md)。2026-12-22 已确认 [O 本机档案、分支与原文修订](mnemosyne-v2-archive.md)、[N 前情、状态与正文生成保护](mnemosyne-v2-injection.md)和 [E 人物名册与生活小档案](mnemosyne-v2-characters.md)。2026-12-24 已确认 [F 地点目录、空间关系与地图](mnemosyne-v2-map.md)和 [G 物品](mnemosyne-v2-items.md)。另已确认[物品正文旁注、时间标签与宏的取舍](mnemosyne-v2-design.md#正文标签与宏)。2026-12-25 确认 [H 计划与悬念](mnemosyne-v2-plans.md)、[I-A 事件链与概要](mnemosyne-v2-events.md)。2026-12-26 确认 [I-B、I-C](mnemosyne-v2-story.md)、[暗线与手动整理](mnemosyne-v2-side-prompts.md)和[正文归档提示词](mnemosyne-v2-story-prompts.md)。其他模块内标为已定的内容只约束所列范围，其余取舍仍待讨论。没有删除日用功能，也没有读取私人档案或调用模型。
+**先读[首版设计共识](mnemosyne-v2-design.md)。** 已确定世界地图双入口、生活小档案集中管理及个人视图、摘要三视图沿用既有压缩。2026-12-21 已确认 [B 楼层审核与批量修订](mnemosyne-v2-floor-review.md)、[C 摘要、合并与批量修订](mnemosyne-v2-summary.md)和 [D 模型输入、填表与返回审核](mnemosyne-v2-generation.md)。2026-12-22 已确认 [O 本机档案、分支与原文修订](mnemosyne-v2-archive.md)、[N 前情、状态与正文生成保护](mnemosyne-v2-injection.md)和 [E 人物名册与生活小档案](mnemosyne-v2-characters.md)。2026-12-24 已确认 [F 地点目录、空间关系与地图](mnemosyne-v2-map.md)和 [G 物品](mnemosyne-v2-items.md)。另已确认[物品正文旁注、时间标签与宏的取舍](mnemosyne-v2-design.md#正文标签与宏)。2026-12-25 确认 [H 计划与悬念](mnemosyne-v2-plans.md)、[I-A 事件链与概要](mnemosyne-v2-events.md)。2026-12-26 确认 [I-B、I-C](mnemosyne-v2-story.md)、[暗线与手动整理](mnemosyne-v2-side-prompts.md)和[正文归档提示词](mnemosyne-v2-story-prompts.md)。2026-12-27 确认 [J 自定义表格与批量补表](mnemosyne-v2-tables.md)及[完整提示词与四组 JSON](mnemosyne-v2-table-prompts.md)。其他模块内标为已定的内容只约束所列范围，其余取舍仍待讨论。没有删除日用功能，也没有读取私人档案或调用模型。
 
 ## 用这份清单做决定
 
@@ -261,31 +261,31 @@
 
 ## J 自定义表格与批量补表
 
-Mnemosyne 新增。依赖表定义、主键、当前分支、正文来源、表格历史和模型通道。应保留数据约束，重做手机交互。
+**J01–J09 首版设计已确认。** 见[表格管理与批量补表](mnemosyne-v2-tables.md)和[完整提示词与四组 JSON](mnemosyne-v2-table-prompts.md)。日用基线及原分类用于对照，右列为已定处理。
 
 **[B 已定](mnemosyne-v2-floor-review.md#纠正历史与修改当前资料)**　按表、行、字段逐级查看与修正，跨楼写入注明区间，长文可局部对照。
 
 **[C 已定](mnemosyne-v2-summary.md#生效回退与停止)**　修订可限定授权表、行和字段。历史补建沿用补表权限和版本核对，不能借随摘入口覆盖当前表。
 
-**[D 已定方向](mnemosyne-v2-generation.md)**　免抄表行长 ID 和整套空数组。独立补表与随摘使用各自的输出范围，删除冲突指令。待补与确认无变化分开。
+**[D 已定](mnemosyne-v2-generation.md#自定义表格与独立补表)**　短号、列名和一个「表格」数组。随摘与独立补表分开组装，漏表与已核对无变化分开。
 
-**[N 已定](mnemosyne-v2-injection.md#固定资料与动态补充)**　可固定多张表及指定行、列或字段，动态区去重。隐藏行及禁止发送的内容不因固定而获得发送权限。
+**[N 已定](mnemosyne-v2-injection.md#自定义表格投放)**　可固定整表、行、列或字段，动态区去重。正文、摘要和填写权限分开，固定及模板遵守可见范围。
 
 **[I-C 已定](mnemosyne-v2-story.md#同批归档与分工)**　正文归档里标为「其他」的外部表格保留原文供工作台使用，不能据此自动填写 J。
 
 | 编号 | 日用现状 | v2 建议与理由 |
 | --- | --- | --- |
-| J01 | 建表、改名、表说明、随摘要填写开关、长按或菜单管理、删除 | **重做**　表目录突出条数、最近写入和待处理。删除与隐藏分开，常用按钮不只靠长按。 |
-| J02 | 设计字段和顺序，名称、介绍、填写提示、文本数值布尔类型，覆写、追加、锁定 | **保留**　首列唯一必填、不可追加、有行后限制移动或删除；已有字段换类型需显式迁移。 |
-| J03 | 首字段列表、搜索、分页、整行详情、长文本编辑、新增、删除、多选和批量隐藏或显示 | **重做**　手机默认摘要行加详情，大屏可表格展示。待问是否自选预览列，避免长字段挤错位。 |
-| J04 | 包含最新有效 AI 楼的摘要任务同请求填表，纯历史补摘和高层压缩不推进当前表 | **保留**　只发送授权表及有效可见行，按准确列名和行身份校验，主键相同更新原行。随摘表格提示默认限 96,000 字符。 |
-| J05 | 独立批量补表，选表、共享楼号区间、上次确认与缺口、每批楼数、请求估算和停止 | **保留**　全批正文、表定义与可见行、指令合计上限 270,000 字符。超限暂停不静默截行，展示各部分用量。 |
-| J06 | 补表返回 JSON 可审阅修改，来源和表版本变化会触发冲突处理 | **合并**　与其他返回共用编辑器。保留当前版本或采用请求时整组表再写入，明确后者可能覆盖之后的人工修改。 |
-| J07 | 隐藏行不发模型，未注入待确认行可强制确认或编辑重填 | **保留**　逐行给出原因、来源与恢复入口。强制确认仅限选中内容，不能改变其他行的授权。 |
-| J08 | 分支和回退按表历史选择版本，缺少完整历史给出提示，保留旧基线和撤离版本 | **保留**　表结构、行、来源与当前档案一起回归。不能把分叉后的表内容投到早期。 |
-| J09 | 表变动有独立记录，楼层缺少统一字段差异视图 | **合并**　接入 B09，单行可跳回表格。跨多楼的批量写入要标范围，不能假定每楼各改一次。 |
+| J01 | 建表、改名、表说明、随摘要填写开关、长按或菜单管理、删除 | **重做**　目录显示记录数、最近写入和待处理。排序、置顶、停用、复制结构和跨档模板分开。永久删除二次确认。 |
+| J02 | 设计字段和顺序，名称、介绍、填写提示、文本数值布尔类型，覆写、追加、锁定 | **保留**　保留唯一性与类型校验。主键表自选主键列，流水表由程序编号。新增选项、剧情时间、关联、仅手动、默认值和转换预览。 |
+| J03 | 首字段列表、搜索、分页、整行详情、长文本编辑、新增、删除、多选和批量隐藏或显示 | **重做**　手机默认卡片，自选标题和预览字段。表格视图可冻结标题列。支持按列筛选、批量操作、跨表复制与数据库分页。 |
+| J04 | 包含最新有效 AI 楼的摘要任务同请求填表，纯历史补摘和高层压缩不推进当前表 | **保留**　默认仅手动。随摘与 L0 共用一次请求。每表单独开关允许模型新增，默认开启。按获准范围只写实际变化。 |
+| J05 | 独立批量补表，选表、共享楼号区间、上次确认与缺口、每批楼数、请求估算和停止 | **保留**　选表、区间和列，仅补缺失或重新整理。按楼数和材料预算自动拆批。超限提示，不静默截行。支持停止续办。 |
+| J06 | 补表返回 JSON 可审阅修改，来源和表版本变化会触发冲突处理 | **合并**　共用返回编辑器。默认各批接续草稿后统一审核，可逐批审核。按字段处理冲突，保留无关人工修改。 |
+| J07 | 隐藏行不发模型，未注入待确认行可强制确认或编辑重填 | **保留**　隐藏行阻止向所有模型发送。待确认行展示来源和原因，支持选中确认、编辑或重填，权限保持原范围。 |
+| J08 | 分支和回退按表历史选择版本，缺少完整历史给出提示，保留旧基线和撤离版本 | **保留**　表结构、行及字段按来源和生效点恢复。可撤销和恢复历史值，分支不带入未来版本，缺口明确提示。 |
+| J09 | 表变动有独立记录，楼层缺少统一字段差异视图 | **合并**　接入 B09，按表、行、字段展开差异并跳回原表。跨楼写入标范围，同次变动只计一次。 |
 
-**先讨论**　表格目录默认展示哪几列？楼层内已定先列行、再展开字段差异。
+**范围**　首版程序计算限于剧情时间差。次数和进度写最终值。公式、自动计次和变量联动暂缓。
 
 源码与用例　[tables/index.vue](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/pages/tables/index.vue) · [TableBackfillAction.vue](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/components/TableBackfillAction.vue) · [tables.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/mnemosyne/tables.ts) · [summary-tables.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/mnemosyne/summary-tables.ts) · [table-backfill.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/mnemosyne/table-backfill.ts) · [table-history.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/mnemosyne/table-history.ts) · [table-primary-key.test.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/mnemosyne/table-primary-key.test.ts) · [table-injection.test.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/mnemosyne/table-injection.test.ts)
 
@@ -529,5 +529,5 @@ Mnemosyne 新增。依赖表定义、主键、当前分支、正文来源、表�
 
 1. **第一阶段已盘完。** B 楼层审核、C 摘要与合并、D 模型输入与填表、O 档案与分支、N 前情与正文生成保护的首版需求已定。
 2. **第二阶段已盘完，共 22 项。** [E 人物名册与生活小档案](mnemosyne-v2-characters.md)（9 项）、[F 地点目录、空间关系与地图](mnemosyne-v2-map.md)（8 项）、[G 物品](mnemosyne-v2-items.md)（5 项）首版需求已定。
-3. **第三阶段讨论剧情与资料管理，原盘点共 33 项。** H、I-A、I-B、I-C 已确认，接着讨论 J。依次盘 [H 局势、计划、悬念与伏笔](#h-局势计划悬念与伏笔)（4 项）、[I 剧情档案](#i-剧情档案)（I-A 原 11 项，另有 I-B 和 I-C）、[J 自定义表格与批量补表](#j-自定义表格与批量补表)（9 项）、[K 变量与结构化状态](#k-变量与结构化状态)（4 项）和 [L 额外知识库](#l-额外知识库)（5 项）。逐项决定自动写入、人工维护和模型可见范围，核对跨入口的一致性。
+3. **第三阶段讨论剧情与资料管理，原盘点共 33 项。** H、I-A、I-B、I-C、J 已确认。依次盘 [H 局势、计划、悬念与伏笔](#h-局势计划悬念与伏笔)（4 项）、[I 剧情档案](#i-剧情档案)（I-A 原 11 项，另有 I-B 和 I-C）、[J 自定义表格与批量补表](#j-自定义表格与批量补表)（9 项）、[K 变量与结构化状态](#k-变量与结构化状态)（4 项）和 [L 额外知识库](#l-额外知识库)（5 项）。逐项决定自动写入、人工维护和模型可见范围，核对跨入口的一致性。
 4. **最后对齐运行和迁移边界。** 核对 M、P、Q、R，确认能安全退出的旧依赖，最后回到 A，依据各模块实际高频操作安排全局入口和手机原型。全文检索、其他阶段功能与按时间触发压缩仍留后续讨论。

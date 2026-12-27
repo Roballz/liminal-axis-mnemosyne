@@ -1,6 +1,6 @@
 # Mnemosyne v2 · 共用、各层摘要、人物、地图、物品与事项默认提示词
 
-2026-12-21 确认摘要写法，2026-12-22 增补 [E 人物](mnemosyne-v2-characters.md)，2026-12-24 增补 [F 地图](mnemosyne-v2-map.md)与 [G 物品](mnemosyne-v2-items.md)，2026-12-25 增补 [H 计划与悬念](mnemosyne-v2-plans.md)、[I-A 事件关联与概要](mnemosyne-v2-event-prompts.md)及移动场景，2026-12-26 增补 [I-B 暗线与手动整理](mnemosyne-v2-side-prompts.md)及 I-C。与 [D 模型输入](mnemosyne-v2-generation.md#分块编辑和实际发送)和 [C 摘要](mnemosyne-v2-summary.md#l0-正文与高层压缩)配套。共用、L0、L1、高层、「人物记录」「地点与地图」「物品记录」「计划与悬念」「事件关联与进展」「事件概要」各有一个编辑窗口。每次只取一份共用规则，按任务选用对应层写法及需要的填表文案。正文模型的地图说明只随正文地图发送。[正文与归档提示词](mnemosyne-v2-story-prompts.md)另行管理。框内是默认发送文案，示例均为合成剧情。其余说明供开发和审核使用，不发送给模型。尚未接入运行代码。
+2026-12-21 确认摘要写法，2026-12-22 增补 [E 人物](mnemosyne-v2-characters.md)，2026-12-24 增补 [F 地图](mnemosyne-v2-map.md)与 [G 物品](mnemosyne-v2-items.md)，2026-12-25 增补 [H 计划与悬念](mnemosyne-v2-plans.md)、[I-A 事件关联与概要](mnemosyne-v2-event-prompts.md)及移动场景，2026-12-26 增补 [I-B 暗线与手动整理](mnemosyne-v2-side-prompts.md)及 I-C，2026-12-27 增补 [J 自定义表格](mnemosyne-v2-table-prompts.md)。与 [D 模型输入](mnemosyne-v2-generation.md#分块编辑和实际发送)和 [C 摘要](mnemosyne-v2-summary.md#l0-正文与高层压缩)配套。共用、L0、L1、高层、「人物记录」「地点与地图」「物品记录」「计划与悬念」「事件关联与进展」「事件概要」各有一个编辑窗口。每次只取一份共用规则，按任务选用对应层写法及需要的填表文案。正文模型的地图说明只随正文地图发送。[正文与归档提示词](mnemosyne-v2-story-prompts.md)另行管理。框内是默认发送文案，示例均为合成剧情。其余说明供开发和审核使用，不发送给模型。尚未接入运行代码。
 
 ## 系统职责与共用事实规则
 
@@ -331,6 +331,11 @@
 
 - [暗线随楼文案、独立整理及手动建议与执行](mnemosyne-v2-side-prompts.md)分别按 [D 的任务范围](mnemosyne-v2-generation.md#暗线与手动整理)发送。L0 中主场景与暗线按来源分列。独立暗线整理用 `{{side_story_words}}`，默认每人 200–400 字。仅两种独立任务使用新增 JSON 样例，随楼免抄原始记录。
 - [滚动条目和正式归档](mnemosyne-v2-story-prompts.md)独立编辑，默认系统身份，位置与顺序可调。日常发送固定写法和当前模式段。需要归档时按任务补齐相应规则。正式归档和手动执行均沿用标签，输出不进入摘要 JSON。
+
+## 自定义表格
+
+[完整文案和四组 JSON](mnemosyne-v2-table-prompts.md)与 [D 自定义表格协议](mnemosyne-v2-generation.md#自定义表格与独立补表)配套。按任务选「随摘要填写」或「独立补表」。独立补表再选「仅补缺失」或「重新整理」。共用填写规则与记录格式只出现一次，程序把对应根字段并入本次唯一输出要求。具体记录标准沿用表说明和字段提示。无获准填表任务时整块省略。
+
 
 ## 组装与编辑边界
 

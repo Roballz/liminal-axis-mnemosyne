@@ -1,6 +1,6 @@
 # Mnemosyne v2 · 模型输入、填表与返回审核
 
-2026-12-21 确认，2026-12-24 随 O、E、F、G 更新，2026-12-25 同步 H、I-A 及移动场景，2026-12-26 确认 I-B、I-C · [功能盘点 D01–D09](mnemosyne-v2-inventory.md#d-模型输入格式与返回审核)的首版设计。配合 [B 楼层审核](mnemosyne-v2-floor-review.md)和 [C 摘要与修订](mnemosyne-v2-summary.md)阅读。本文确定任务边界和分工，列出待改的日用行为。[共用、各层摘要、人物、地点、物品和事项默认提示词](mnemosyne-v2-prompts.md)已定稿。[E 人物](mnemosyne-v2-characters.md)、[F 地图](mnemosyne-v2-map.md)、[G 物品](mnemosyne-v2-items.md)和 [H 计划与悬念](mnemosyne-v2-plans.md)采用中文字段和局部变化。[I-A 事件关联与概要](mnemosyne-v2-event-prompts.md)已定稿。其余模块的字段名、提示词、界面和存储结构留到对应模块讨论。尚未实现或迁移。
+2026-12-21 确认，2026-12-24 随 O、E、F、G 更新，2026-12-25 同步 H、I-A 及移动场景，2026-12-26 确认 I-B、I-C，2026-12-27 同步 J · [功能盘点 D01–D09](mnemosyne-v2-inventory.md#d-模型输入格式与返回审核)的首版设计。配合 [B 楼层审核](mnemosyne-v2-floor-review.md)和 [C 摘要与修订](mnemosyne-v2-summary.md)阅读。本文确定任务边界和分工，列出待改的日用行为。[共用、各层摘要、人物、地点、物品和事项默认提示词](mnemosyne-v2-prompts.md)已定稿。[E 人物](mnemosyne-v2-characters.md)、[F 地图](mnemosyne-v2-map.md)、[G 物品](mnemosyne-v2-items.md)和 [H 计划与悬念](mnemosyne-v2-plans.md)采用中文字段和局部变化。[I-A 事件关联与概要](mnemosyne-v2-event-prompts.md)及 [J 自定义表格](mnemosyne-v2-table-prompts.md)已定稿。其余模块的字段名、提示词、界面和存储结构留到对应模块讨论。尚未实现或迁移。
 
 **填表**指将摘要、标签、人物、物品、地点、计划、表格等写入记忆库的全部工作。典型输入约 16–20 万 token。优先减少模型同时要做的判断、重复核对和格式转换，给摘要正文留下注意力。允许保留有助理解的长上下文。日常单楼默认一次请求，先写摘要，再给出标签和实际变化，不增加一次模型分类或全量复核。
 
@@ -38,6 +38,7 @@
 - **D01、I-B**　[随楼暗线、独立整理与手动批量整理](mnemosyne-v2-side-prompts.md)按任务选用。日常 L0 有相关材料时才给一次暗线说明。独立整理、建议和执行分开组装，示例与后台说明留在插件侧。
 - **D01、I-C**　[滚动条目、正式归档](mnemosyne-v2-story-prompts.md)为两个独立编辑入口。默认系统身份，分别可调身份、位置、深度、顺序、篇幅、开关和恢复默认。每次只选当前模式需要的段落。身份不决定插入位置，按 [N](mnemosyne-v2-injection.md#剧情档案与缓存) 预览实际发送顺序。
 
+- **D01、J**　[自定义表格提示词](mnemosyne-v2-table-prompts.md)按随摘与独立补表分别组装。每批只发一份共用填写规则和返回格式，实际表定义、字段说明及可见行随材料附上。没有授权目标时省去整块。
 - **D02**　保留角色卡、玩家设定、激活世界书、整本或按条目名及正则排除、可选模板渲染。预览按真实发送顺序列出角色、展开结果、入选或排除原因、空块与重复内容。共用本次读取结果，预览不重复扫描或发送。设置、旧资料和个人修改要求各自标明用途。
 - **D03**　程序先确定任务、截止位置和允许写入的目标，再组装材料与唯一一份输出要求。只读参考与本次处理区间分清。按需求给出变动所需的旧值，保留新事实入口，不能靠关键词命中决定某类变化能否上报。高层只压缩选中来源，独立事件整理、补表和局部重填使用各自的返回范围。
 - **D04、D05**　共用来源筛选和清洗实现，**摘要取材与原文召回／全文检索可分别配置清洗规则**。按用途预览清洗前后，重排、片段定位和注入使用相应召回材料。只处理工作副本，保留消息边界、原文与定位依据。先提取 [I-B 与 I-C 的独立材料](#正文归档与摘要的分工)并按 [C 的时间规则](mnemosyne-v2-summary.md#时间提取与旧正文查错)读取有效时间，再应用各自正文边界、图片、附加标签和旁注过滤。插件不生成、补写或隐藏用户的时间栏。
@@ -93,7 +94,7 @@
 | `plans` | `事项` 数组按需登记计划或悬念，报告进展、共同进展或结局 | 映射短号，共享事实只存一次，保留各项自己的未决条件和结局依据。到期只提示 |
 | `lifeDetails` | 稳定的生活细节与原有限定的补充、纠正 | 放在所属人物的 `生活` 下。按 [E 的准入与投放](mnemosyne-v2-characters.md#生活小档案)和 [B 的权限和复查](mnemosyne-v2-floor-review.md#生活小档案的筛选与权限)处理，不重填姓名、主题、检索词或旧档全文。保留否定和例外 |
 | `vars` | 若 K 保留且启用，只报独立业务值的变化 | 解析路径和类型，已由库存等确定的值避免重复计算 |
-| `customTables` | 只填授权表的新增行与变动列 | 映射表行、校验主键、类型、追加、锁定和可见性。免抄长 ID 与成对空数组，明确要求核对的表需区分未返回与确认无变化 |
+| `customTables` | 按本次短号和原列名填 `表格` 数组，逐表返回 `记录` 或 `无变化` | [J 的中文协议](#自定义表格与独立补表)合并新增与更新。校验行身份、主键、类型、追加、锁定和权限，缺项单列待补 |
 
 **引用和省略。** 人名、物品名、地名能唯一识别时直接用。只有重名项、长 ID、计划、档案、事件、表行等确有需要才给带简短说明的临时编号。仅在请求快照内映射到可见记录，用户业务编号原样保留。已有状态不变就省略，清除、离开、结束等需明确表达。未标注、明确为空和待补不能混用。
 
@@ -200,6 +201,21 @@
 2. **D01、D03。** [正文与归档提示词](mnemosyne-v2-story-prompts.md)随 I、N 的模式组装，正式归档同批输出各类条目。A 当轮，B 定稿后同楼后台，C 默认下一轮先补旧线。同楼转线时归档只到原事的最后一步。日常 L0 关联已有事件，并为推进和揭露随楼记一句进展。S、F 整理、事件命名建议、独立事件概要各走对应流程，不并入摘要 JSON。
 3. **D07、D08。** [I-C](mnemosyne-v2-story.md#同批归档与分工)按原始标签和编号只把 S、F 转成插件档案差异，正常路径无需模型誊抄。默认人工审核，自动接受只对用户开启且符合条件的精确局部修改生效。其余正式条目保留原始输出，建议单列。正文建议与摘要填写冲突时并排核对，两路独立记录成败，保留同一楼层、分支、swipe 和来源版本。归档失败不重跑摘要，补摘要也不再触发归档。
 
+### 自定义表格与独立补表
+
+**D01、D03、D07、D08、J04–J07**　[完整文案与四组 JSON](mnemosyne-v2-table-prompts.md)和 [J 的填写方式](mnemosyne-v2-tables.md#填写方式和材料)配套。先核对分支、截止位置、来源和表版本，再选任务。正文投放、摘要取材、模型可写及允许新增分别判定。
+
+| 任务 | 材料与返回 | 保存 |
+| --- | --- | --- |
+| 随摘要填写 | 含最新有效 AI 楼且允许填表时，在同一个摘要 JSON 中加入一次「表格」，汇总本次指定范围的净变化。纯历史补摘、只改摘要与高层总结不更新当前表。 | 沿用日常写入与保护规则。表格失败不回滚合格的摘要和其他独立结果。 |
+| 独立补表 | 选表、区间与列，共用本批正文。按「仅补缺失」或「重新整理」二选一，独立返回只含「表格」的根对象。历史起点以当时有效资料为准。 | 默认批间承接临时结果，全部生成后统一审核。可逐批审核。草稿仅本任务可用，停止保留进度。 |
+
+- 程序提供短号、类型、允许新增与否、列名、写入方式、说明、选项、可见旧值和必要关联。按任务选取实际涉及的规则。短号只在本次请求有效。列名与「已有」「新增」冲突时给出唯一临时名，按原列身份还原。隐藏、禁发与未授权目标不能经由模板或关联带出。
+- 每张指定表按「表」定位，返回非空「记录」或明确「无变化」为 true。每行用「已有」短号或「新增」为 true，其余键直接写列名。主键表新增必填主键，唯一匹配已有授权行时校验后更新原行。流水表按实际经历分别保存。新增权限默认开启，可逐表关闭。
+- 只写授权变化。追加只收本次片段，重整只替换选定区间的贡献。次数和进度用最终值，0 和 false 均有效。时间差由程序按当前剧情时间计算，只填可写的目标或起始时间。校验主键、字段类型、范围、选项、关联、锁定和仅手动限制。
+- 缺表、错号、无法定位、越权和依赖冲突保留待核对。确认无变化只推进对应核对范围。保护人工值，按字段处理冲突，局部重填只补失败范围。独立批次前稿被修改或拒绝时标记依赖结果，详见 [J 审核与续办](mnemosyne-v2-tables.md#独立补表与审核)。
+
+
 ## 返回、补填和预览
 
 - **D07**　仅对约定返回 JSON 的任务保留[提取思考块外最后一个完整 JSON 对象](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/json.ts#L1-L54)及容忍尾部杂文的用例，再按本次任务检查根对象、批内序号与来源、对象、字段、权限和版本。区分接口空回、无法提取、结构或内容错误、来源冲突和写入失败。不能可靠分离时保留原始返回，禁止猜写或从多份草稿拼凑。
@@ -219,7 +235,7 @@
 | [日用写法](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/prompts.ts#L423-L443)禁止文学修饰，[篇幅规则](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/prompts.ts#L401-L405)却把修饰列为优先压缩项 | 统一由共用规则禁止修饰性文字、比喻和同义复述。L0 只安排其余内容的保留和精简次序 |
 | [单楼模板](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/prompts.ts#L665-L675)缺一端仍索要两端，[批量模板](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/prompts.ts#L588-L615)逐楼索要时间 | C、Q 单楼与批量共用逐端提取，仅给出缺项。时间栏由用户维护 |
 | [单楼](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/engine.ts#L1360-L1374)与[批量](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/engine.ts#L1553-L1568)会组装检查或预填充材料，[检查清单](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/prompts.ts#L1454-L1462)还要求遍历名册 | D、Q 删掉强制检查及预填充路径。共用一份规则来源，删默认模板、额外系统块与示例中的重复要求 |
-| [只改摘要](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/engine.ts#L1303-L1337)仍从普通上下文开始，末尾追加限写要求。[共用表协议](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/mnemosyne/tables.ts#L431-L441)要求保留摘要、人物等，[独立补表](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/mnemosyne/table-backfill.ts#L191-L200)却再要求只回表格 | C、J 先区分任务再组装，只复用字段定义和校验。批量的表格净变动与逐楼结果分开 |
+| [只改摘要](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/engine.ts#L1303-L1337)仍从普通上下文开始，末尾追加限写要求。[共用表协议](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/mnemosyne/tables.ts#L431-L441)要求保留摘要、人物等，[独立补表](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/mnemosyne/table-backfill.ts#L191-L200)却再要求只回表格 | C、J 先选任务再组装，共用字段说明、填写规则、记录格式和校验，各用对应的根对象。批量的表格净变动与逐楼结果分开 |
 | [人物规则](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/prompts.ts#L239-L244)要求同步填写位置和局势卡，[摘要标签](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/prompts.ts#L1666-L1673)还记录本楼参与者 | E、H 离场者可参与过本轮。保留全轮标签，程序按移动事实派生楼末位置，彻底移除局势卡及对账 |
 | [物品写入](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/apply.ts#L1256-L1320)的新增数量是增量、更新数量是总量。更新未匹配的物品会跳过，[人物更新](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/apply.ts#L1397-L1416)却可能建档 | E、G 用明确动作区分数量语义，目标未找到时列待核对。不得把错名默认为新建、删除或成功 |
 | [日用单楼返回](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/engine.ts#L1376-L1388)在同一解析过程中校验摘要和表格，表格失败可能连带要求重试已写好的内容 | B、C、J 分组记录校验结果。能独立应用的先保留，修复时只请求失败的表或字段 |
