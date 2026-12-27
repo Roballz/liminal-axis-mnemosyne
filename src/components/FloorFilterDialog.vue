@@ -8,7 +8,6 @@ const ids = ref(new Set<string>());
 const search = ref(''), category = ref<Kind | ''>('');
 const limit = ref(40);
 const editing = computed(() => report.value?.stage === '待确认');
-const pending = computed(() => editing.value || report.value?.stage === '筛选中');
 const selected = computed(() => (report.value?.rows ?? []).filter(row => ids.value.has(row.id)));
 const removed = computed(() => {
   const current = report.value;
@@ -42,7 +41,7 @@ function toggle(id: string) {
   else ids.value.add(id);
 }
 function close() {
-  if (pending.value) cancelFilter();
+  if (editing.value) cancelFilter();
   else report.value = null;
 }
 </script>
@@ -56,8 +55,7 @@ function close() {
         <small>{{ report.trial ? '仅试跑 · 不写入' : '正式摘要 · 成功后写入' }} · 摘要 {{ report.summaryLabel }}</small>
       </header>
       <div class="mn-dialog-body">
-        <p v-if="pending && report.first">筛选渠道 · {{ report.first.label }}</p>
-        <p v-if="report.stage === '筛选中'" role="status">正在从 {{ report.rows.length }} 条资料中筛选…</p>
+        <p v-if="editing && report.first">筛选渠道 · {{ report.first.label }}</p>
         <p v-if="report.error" class="failure">{{ report.error }}</p>
         <template v-if="editing || report.second.length || report.suggested.size">
           <div class="line">
@@ -108,7 +106,7 @@ function close() {
         </template>
       </div>
       <footer class="line">
-        <button type="button" @click="close">{{ pending ? '取消本次' : '关闭' }}</button>
+        <button type="button" @click="close">{{ editing ? '取消本次' : '关闭' }}</button>
         <button v-if="editing" type="button" class="mn-primary" @click="confirmFilter(report, ids)">
           {{ report.trial ? '确认试跑' : '确认并发送摘要' }}（{{ ids.size }}）
         </button>

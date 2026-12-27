@@ -1737,14 +1737,16 @@ describe('单楼两步筛选', () => {
     expect(engineState.running).toBe(false);
     expect(JSON.stringify(chat)).toBe(before);
   });
-  it('主 API 尚未返回时取消也释放任务，晚到的选项不再弹窗', async () => {
+  it('主 API 后台筛选时不弹窗，取消释放任务，晚到的选项不再弹窗', async () => {
     let finish!: (raw: string) => void;
     main().mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
     const run = summarizeFloor(3);
-    for (let i = 0; i < 60 && !filterDialog.value; i++) await Promise.resolve();
-    expect(filterDialog.value?.stage).toBe('筛选中');
-    cancelFilter();
+    for (let i = 0; i < 60 && !lastFilter.value?.first; i++) await Promise.resolve();
+    expect(lastFilter.value?.stage).toBe('筛选中');
+    expect(filterDialog.value).toBeNull();
+    cancelFilter(lastFilter.value);
     await run;
+    expect(lastFilter.value?.stage).toBe('已取消');
     expect(engineState.running).toBe(false);
     finish(pick);
     await Promise.resolve();

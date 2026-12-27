@@ -150,7 +150,6 @@ export async function requestFilter(report: FilterReport, messages: ChatMsg[], c
   const { signal } = controller;
   try {
     const sender = metered(resolveFilterSender(), report, true);
-    if (!continuous) filterDialog.value = report;
     // ST generateRaw does not support AbortSignal. Detach on cancel and ignore any late return.
     const cancelled = new Promise<never>((_, reject) => {
       signal.addEventListener('abort', () => reject(signal.reason), { once: true });
@@ -162,6 +161,7 @@ export async function requestFilter(report: FilterReport, messages: ChatMsg[], c
     report.selected = new Set(report.suggested);
     if (!continuous) {
       report.stage = '待确认';
+      filterDialog.value = report;
       await new Promise<void>(resolve => { task.resume = resolve; });
       signal.throwIfAborted();
     }

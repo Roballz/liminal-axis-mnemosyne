@@ -38,13 +38,18 @@ async function open(trial = false) {
       kind, id: prefix + (i + 1), key: prefix + i, name: kind + (i + 1), hint: '线索' + (i + 1),
     }));
   report.rows = [...rows('人物', 'P', 80), ...rows('物品', 'I', 120), ...rows('地点', 'L', 150)];
-  const send = vi.fn(async () => '{"人物":["P1"],"物品":["I2"],"地点":["L1"]}');
+  let finish!: (raw: string) => void;
+  const send = vi.fn(() => new Promise<string>(resolve => { finish = resolve; }));
   vi.spyOn(senders, 'resolveFilterSender').mockReturnValue({ send, label: '合成筛选渠道' });
   const guard = vi.fn();
-  const run = requestFilter(report, [{ role: 'user', content: '合成测试' }], false, guard);
-  for (let i = 0; i < 12 && report.stage !== '待确认'; i++) await Promise.resolve();
   const { root, app } = mount();
+  const run = requestFilter(report, [{ role: 'user', content: '合成测试' }], false, guard);
   await nextTick();
+  expect(nodes(root).some(n => n.type === 'section')).toBe(false);
+  finish('{"人物":["P1"],"物品":["I2"],"地点":["L1"]}');
+  for (let i = 0; i < 12 && report.stage !== '待确认'; i++) await Promise.resolve();
+  await nextTick();
+  expect(nodes(root).filter(n => n.props.role === 'dialog')).toHaveLength(1);
   return { root, app, run, report, send, guard };
 }
 it('350 条仅渲染前 40，别名搜索、取消、补选和恢复推荐均在本地完成', async () => {

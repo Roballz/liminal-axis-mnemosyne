@@ -4,6 +4,8 @@ import { createRenderer, defineComponent, h, nextTick, ssrContextKey } from 'vue
 import { readFileSync } from 'node:fs';
 import { parse as parseSfc, compileScript, compileTemplate } from 'vue/compiler-sfc';
 import { extractJsonObject } from '@/memory/json';
+import * as senders from '@/api/taskSender';
+import { createReport, filterDialog, requestFilter, resetFilter } from '@/memory/floor-filter';
 import { requestSummaryResponse, summaryResponses, summaryResponseUi } from '@/memory/summary-response';
 const mocks = vi.hoisted(() => ({ recover: vi.fn(), scope: 'chat-a' }));
 vi.mock('@/memory/engine', () => ({ recoverSummaryResponse: mocks.recover, engineState: { running: false } }));
@@ -40,6 +42,27 @@ async function failed() {
     parse: JSON.parse, apply: async () => {}, guard: () => {} }).catch(() => {});
 }
 beforeEach(() => { summaryResponses.splice(0); summaryResponseUi.selectedId = 0; mocks.scope = 'chat-a'; mocks.recover.mockReset(); });
+it('摘要页仅在当前聊天提供后台筛选取消入口，取消后保留用量记录', async () => {
+  const sender = vi.spyOn(senders, 'resolveFilterSender').mockReturnValue({
+    label: '合成筛选渠道', send: () => new Promise<string>(() => {}),
+  });
+  const { root, app } = mount();
+  try {
+    const report = createReport('chat-a', 3, false, '合成摘要渠道');
+    const run = requestFilter(report, [], false, vi.fn());
+    await nextTick();
+    expect(text(root)).toContain('#3 后台筛选中');
+    expect(filterDialog.value).toBeNull();
+    mocks.scope = 'chat-b'; dailyState.generation++; await nextTick();
+    expect(button(root, '取消本次')).toBeUndefined();
+    mocks.scope = 'chat-a'; dailyState.generation++; await nextTick();
+    button(root, '取消本次').props.onClick();
+    await expect(run).rejects.toThrow('未发送第二步');
+    await nextTick();
+    expect(button(root, '取消本次')).toBeUndefined();
+    expect(text(root)).toContain('已取消 · 查看用量');
+  } finally { app.unmount(); resetFilter(); sender.mockRestore(); }
+});
 it('渲染失败原文，编辑关闭后重开保留草稿；确认不会触发重复处理', async () => {
   await failed(); const { root, app } = mount();
   button(root, '查看').props.onClick(); await nextTick();
