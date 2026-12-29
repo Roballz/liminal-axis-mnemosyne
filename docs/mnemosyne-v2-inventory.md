@@ -111,6 +111,8 @@
 
 **[C 已定](mnemosyne-v2-summary.md#生成与修订)**　按所选对象和字段限制模型写入，支持分组要求和历史混合取材。[起止时间](mnemosyne-v2-summary.md#时间提取与旧正文查错)由程序优先提取，多格式共存。
 
+**[D03、D07、D08 单楼两步筛选](mnemosyne-v2-generation.md#单楼摘要的两步筛选)**　补充参照日用 [v1.4.97 的筛选与核对](https://github.com/Roballz/liminal-axis-mnemosyne/blob/59bb12de53d8e9fd2a563be8f5bd569ae9301cc1/src/memory/floor-filter.ts)和[摘要请求](https://github.com/Roballz/liminal-axis-mnemosyne/blob/59bb12de53d8e9fd2a563be8f5bd569ae9301cc1/src/memory/engine.ts#L1429-L1441)。v2 在可选的两步摘要中加入程序保底，保留人工增删，第二步失败退出后可[复用筛选结果](mnemosyne-v2-generation.md#摘要失败后复用筛选结果)。
+
 **[L04 已定](mnemosyne-v2-generation.md#分块编辑和实际发送)**　正文手选不进入摘要。L0 默认不附外部文档，按需核对有权查看的沉降资料。高层总结不附外部文档，默认不附沉降资料。
 
 | 编号 | 日用现状 | v2 已定方向 |
@@ -455,7 +457,7 @@
 
 **[C 已定](mnemosyne-v2-summary.md#分批与写入间隔)**　沿用可调的每批字数和楼数。资料写入可独立设间隔或跟随分批区间。支持[多套时间规则及试读](mnemosyne-v2-summary.md#多套规则逐楼识别)。
 
-**[D 已定方向](mnemosyne-v2-generation.md)**　分块预设、消息角色、实际发送预览、按用途清洗及预览起始层级接入设置。L0 预设支持[常驻世界书清单、绿灯自动触发开关和缓存断点预览](mnemosyne-v2-generation.md#摘要世界书与缓存断点)。L1 单独设置字数，L2 及以上可分别调整参考百分比上下限。去除预填充和强制检查块，保留自定义破限。
+**[D 已定方向](mnemosyne-v2-generation.md)**　分块预设、消息角色、实际发送预览、按用途清洗及预览起始层级接入设置。[单楼两步筛选](mnemosyne-v2-generation.md#单楼摘要的两步筛选)可单独配置筛选渠道、程序保底及是否连发，分步显示用量与重试。L0 预设支持[常驻世界书清单、绿灯自动触发开关和缓存断点预览](mnemosyne-v2-generation.md#摘要世界书与缓存断点)。L1 单独设置字数，L2 及以上可分别调整参考百分比上下限。去除预填充和强制检查块，保留自定义破限。
 
 **[L03、L04 已定](mnemosyne-v2-knowledge.md#索引更新)**　显示本地与向量检索各自开关和可用范围、实际发送内容及模型。更换 Embedding 模型时提示索引失效及重建，未确认不向新服务发送。
 
