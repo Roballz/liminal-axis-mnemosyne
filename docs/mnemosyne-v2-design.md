@@ -54,7 +54,7 @@
 
 ### 前情、状态与正文生成保护
 
-[正文注入与生成保护](mnemosyne-v2-injection.md)记录 N01–N07 的首版决定。第一阶段 B、C、D、O、N 已盘完，第二阶段 E、F、G 已定，第三阶段 H、I 三组、J、K、L 已确认，M 首版召回路径、P 备份与恢复及 Q 模型通道已定，下一步核对 R，进度见[讨论次序](mnemosyne-v2-inventory.md#讨论次序建议)。
+[正文注入与生成保护](mnemosyne-v2-injection.md)记录 N01–N07 的首版决定。第一阶段 B、C、D、O、N 已盘完，第二阶段 E、F、G 已定，第三阶段 H、I 三组、J、K、L 已确认，M 首版召回、P 备份、Q 模型通道和 R 迁移已定，下一步讨论 A，进度见[讨论次序](mnemosyne-v2-inventory.md#讨论次序建议)。
 
 - 近期全文不重复注入。前情按实际隐藏范围检查完整覆盖，跨窗口时按边界选下层。应使用的高层总结失效时暂停正文，避免临时展开破坏长前缀。前情相对时间默认关闭。
 - 状态默认合并，允许拆分并单设深度、角色和顺序。条目、字段、自定义表及行列可固定在角色自定义末尾，动态区只补缺少的详情。模型更新默认先确认，可设自动更新或锁定，手改不重复确认。
@@ -124,6 +124,12 @@
 
 [首发、重试及备用](mnemosyne-v2-channels.md#请求次数与手动停止)默认合计最多两次。任务后台运行，首页及发起页可手动停止。聊天气泡候选留 [A](mnemosyne-v2-inventory.md#a-全局界面与宿主入口)。设置分组迁移和导出，保留记事簿只读能力，退出柏宝实时共享。版本检查与安装目标独立。
 
+### 旧档迁移与日常资料整理
+
+2027-01-01 确认 [R01–R07](mnemosyne-v2-migration.md)。本地只读迁移，未拆分的旧资料可继续使用。单个或批量整理默认 B，允许归类、合并重复与必要调整。可选 A 原文归类。仅在用户主动发起并审核确认后替换选中内容，保留原稿及撤销。候选和正式记录分离。
+
+新旧版全局择一运行，初期可切回日用版。已保存的 TT 正文保留，旧版按需补摘，重返新版按来源差异再次迁移。保留既有续聊种子，首版暂缓分卷续聊。移除 Horae 专用导入和斜杠命令，保留记事簿只读能力。
+
 ### 正文标签与宏
 
 **G05、B、N、O** 首版删除物品正文旁注。日用版会将净变化[写入消息](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/engine.ts#L1217-L1226)，近期原文可把变化[带给正文模型](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/inject.ts#L600-L607)，编辑或删除旁注还可能[反向改写该楼的物品变动](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/apply.ts#L1596-L1638)。
@@ -133,9 +139,9 @@
 
 **C、D、M、Q** 移除 `<bbs_start>`、`<bbs_end>` 专用时间协议及配套的提示词、隐藏正则和默认裁剪边界。保留 `globalTime`、`endTime` 和[自定义多格式提取](mnemosyne-v2-summary.md#多套规则逐楼识别)。历史查错、最新时间和全文检索使用同一套启用规则。
 
-**D、K、Q、R** 清除不用的柏宝书宏和示例。日用版的[设置速查](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/pages/settings/index.vue#L764-L786)仍列旧名，[注册入口](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/public/register.ts#L348-L440)已使用 Mnemosyne 名称。新版仅提供确有用途的宏，注册、速查、复制、默认模板、注入预览和导出文档使用同一份定义。不注册旧名别名。
+**D、K、Q、R** 清除不用的柏宝书宏和示例。日用版的[设置速查](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/pages/settings/index.vue#L764-L786)仍列旧名，[注册入口](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/public/register.ts#L348-L440)已使用 Mnemosyne 名称。新版对外只保留下表两个历史宏，注册、速查、复制、默认模板、注入预览和导出文档使用同一份定义。不注册旧名别名。
 
-| 旧速查名称 | 需要该能力时使用的名称 | 含义 |
+| 旧速查名称 | 新版保留名称 | 含义 |
 | --- | --- | --- |
 | `{{bbsInjectedHistory}}` | `{{mnemosyneInjectedHistory}}` | 按正常前情注入规则跳过仍在原文窗口的部分 |
 | `{{bbsHistory}}` | `{{mnemosyneHistory}}` | 全部有效压缩历史 |
@@ -187,7 +193,7 @@ K 的 `{{bbsVars}}`、`{{bbsVar::路径}}`、`{{mnemosyneVars}}`、`{{mnemosyneV
 | 世界 | 地图、人物与生活小档案、物品、地点。预留世界观管理的布局和接口，势力作为首版候选另议 |
 | 剧情 | 计划与悬念、事件链、隐秘与伏笔档案、滚动与归档，支持多链组成大事件 |
 | 资料库 | 自定义表格、知识库及其他结构化资料 |
-| 管理 | 档案、分支、备份中心、恢复与迁移、空间维护、任务、运行诊断与召回测试台 |
+| 管理 | 档案、分支、备份中心、恢复与迁移、资料整理、版本切换、空间维护、任务、运行诊断与召回测试台 |
 | 全局工具 | 设置齿轮，召回详情、注入预览等常用入口，聊天悬浮球快捷操作 |
 
 ### 交互与性能
