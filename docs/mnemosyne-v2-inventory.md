@@ -1,8 +1,8 @@
 # Mnemosyne v2 · 日用功能盘点与取舍建议
 
-2026-12-30 更新 · 讨论版。日用基线 [v1.4.92 · 1b46d7e](https://github.com/Roballz/liminal-axis-mnemosyne/tree/1b46d7eb972d9874ba8029b60c6c131c5189c76d)（`work/daily-memory-mvp-baibai`）。本表以该提交的代码为准，不用旧说明推断当前行为。日用现状中的数值为代码常量或出厂默认值，个人配置与 v2 新默认值另行标明。
+2026-12-31 更新 · 讨论版。日用基线 [v1.4.92 · 1b46d7e](https://github.com/Roballz/liminal-axis-mnemosyne/tree/1b46d7eb972d9874ba8029b60c6c131c5189c76d)（`work/daily-memory-mvp-baibai`）。本表以该提交的代码为准，不用旧说明推断当前行为。日用现状中的数值为代码常量或出厂默认值，个人配置与 v2 新默认值另行标明。
 
-**先读[首版设计共识](mnemosyne-v2-design.md)。** 已确定世界地图双入口、生活小档案集中管理及个人视图、摘要三视图沿用既有压缩。2026-12-21 已确认 [B 楼层审核与批量修订](mnemosyne-v2-floor-review.md)、[C 摘要、合并与批量修订](mnemosyne-v2-summary.md)和 [D 模型输入、填表与返回审核](mnemosyne-v2-generation.md)。2026-12-22 已确认 [O 本机档案、分支与原文修订](mnemosyne-v2-archive.md)、[N 前情、状态与正文生成保护](mnemosyne-v2-injection.md)和 [E 人物名册与生活小档案](mnemosyne-v2-characters.md)。2026-12-24 已确认 [F 地点目录、空间关系与地图](mnemosyne-v2-map.md)和 [G 物品](mnemosyne-v2-items.md)。另已确认[物品正文旁注、时间标签与宏的取舍](mnemosyne-v2-design.md#正文标签与宏)。2026-12-25 确认 [H 计划与悬念](mnemosyne-v2-plans.md)、[I-A 事件链与概要](mnemosyne-v2-events.md)。2026-12-26 确认 [I-B、I-C](mnemosyne-v2-story.md)、[暗线与手动整理](mnemosyne-v2-side-prompts.md)和[正文归档提示词](mnemosyne-v2-story-prompts.md)。2026-12-27 确认 [J 自定义表格与批量补表](mnemosyne-v2-tables.md)及[完整提示词与四组 JSON](mnemosyne-v2-table-prompts.md)。2026-12-28 确认[删除 K 原变量系统](#k-变量与结构化状态)及[活跃 S 详情的选择](mnemosyne-v2-story.md#活跃-s-详情的选择)。2026-12-29 确认 [L 额外知识库与资料沉降](mnemosyne-v2-knowledge.md)。2026-12-30 确认 [M 剧情召回与测试台](mnemosyne-v2-recall.md)。其他模块内标为已定的内容只约束所列范围，其余取舍仍待讨论。没有删除日用功能，也没有读取私人档案或调用模型。
+**先读[首版设计共识](mnemosyne-v2-design.md)。** 已确定世界地图双入口、生活小档案集中管理及个人视图、摘要三视图沿用既有压缩。2026-12-21 已确认 [B 楼层审核与批量修订](mnemosyne-v2-floor-review.md)、[C 摘要、合并与批量修订](mnemosyne-v2-summary.md)和 [D 模型输入、填表与返回审核](mnemosyne-v2-generation.md)。2026-12-22 已确认 [O 本机档案、分支与原文修订](mnemosyne-v2-archive.md)、[N 前情、状态与正文生成保护](mnemosyne-v2-injection.md)和 [E 人物名册与生活小档案](mnemosyne-v2-characters.md)。2026-12-24 已确认 [F 地点目录、空间关系与地图](mnemosyne-v2-map.md)和 [G 物品](mnemosyne-v2-items.md)。另已确认[物品正文旁注、时间标签与宏的取舍](mnemosyne-v2-design.md#正文标签与宏)。2026-12-25 确认 [H 计划与悬念](mnemosyne-v2-plans.md)、[I-A 事件链与概要](mnemosyne-v2-events.md)。2026-12-26 确认 [I-B、I-C](mnemosyne-v2-story.md)、[暗线与手动整理](mnemosyne-v2-side-prompts.md)和[正文归档提示词](mnemosyne-v2-story-prompts.md)。2026-12-27 确认 [J 自定义表格与批量补表](mnemosyne-v2-tables.md)及[完整提示词与四组 JSON](mnemosyne-v2-table-prompts.md)。2026-12-28 确认[删除 K 原变量系统](#k-变量与结构化状态)及[活跃 S 详情的选择](mnemosyne-v2-story.md#活跃-s-详情的选择)。2026-12-29 确认 [L 额外知识库与资料沉降](mnemosyne-v2-knowledge.md)。2026-12-30 确认 [M 剧情召回与测试台](mnemosyne-v2-recall.md)。2026-12-31 确认 [P 备份、恢复与空间维护](mnemosyne-v2-backup.md)。其他模块内标为已定的内容只约束所列范围，其余取舍仍待讨论。没有删除日用功能，也没有读取私人档案或调用模型。
 
 ## 用这份清单做决定
 
@@ -20,7 +20,7 @@
 | 独立插件怎样脱离柏宝书 | 当前向量存储仍能实际走柏宝库，旧设置与聊天数据也有兼容读取。建议先证明本机路线可重建，再移除在线依赖。 |
 | 长档卡顿先查哪里 | 分组全量挂载、逐楼监听、状态重放、归档刷新和向量评分都值得测。已有的按需展开、分批展示、去重和后台任务应留下。 |
 
-共 **18 个模块、152 条讨论项**。按当前表格归类，保留及优化 76 条、重做 36 条、合并 27 条、删除 13 条。其中包含新视图的缺口和跨模块操作，条数不等于互相独立的已上线功能数。
+共 **18 个模块、152 条讨论项**。按当前表格归类，保留及优化 74 条、重做 38 条、合并 27 条、删除 13 条。其中包含新视图的缺口和跨模块操作，条数不等于互相独立的已上线功能数。
 
 | 模块 | 条数 | 模块 | 条数 |
 | --- | ---: | --- | ---: |
@@ -54,7 +54,7 @@
 | A04 | 导航上下位置、窄屏再点当前页关闭、窗口拖动和上次页面 | **保留**　保留偏好、关闭防误触和页面位置，明确先退详情还是关整窗。 |
 | A05 | 日间、夜间、粉彩、木白、跟随 ST，楼层样式与主窗联动 | **重做**　先统一明暗、字号和对比度，旧色系作为可选主题。待问哪些常用。 |
 | A06 | 样式隔离、键盘方向键保护、自增输入框、图标回退、弹窗选择器 | **合并**　做成手机共用控件，长文能全屏，搜索下拉定位已选项。 |
-| A07 | 显示内部编号、备份状态、更新提示与顶部通知 | **合并**　平时只显示异常和进度，排查时可复制稳定编号与原因。 |
+| A07 | 显示内部编号、备份状态、更新提示与顶部通知 | **合并**　[P 已定](mnemosyne-v2-backup.md#常显状态和任务)，首页常显一行本分支最近成功时间和末楼，标明未备份修改，异常直达任务。内部编号在排查时复制。 |
 
 **先讨论**　每天从聊天直接打开哪几个操作？用它们决定首屏和快捷位。
 
@@ -404,6 +404,8 @@
 
 ## O 本机档案、分支和原文修订
 
+**[P 已定](mnemosyne-v2-archive.md#实际楼层与提交时间)**　逐楼资料按原消息和实际目标楼生效。现实提交时间只供追溯，不能代替资料生效位置。
+
 日用版同时保留聊天内的旧摘要与变动记录、Mnemosyne 本机档案及可重建索引。**O01–O12 已确认**，详见[本机档案、分支与原文修订](mnemosyne-v2-archive.md)。
 
 **[B 已定](mnemosyne-v2-floor-review.md#分支与性能验收)**　已有子分支不跟随父聊天事后修正，主动同步仅预留。修订时合并归档、状态计算与刷新，区分人工来源和模型写入。
@@ -437,7 +439,9 @@
 
 ## P 备份、恢复与空间维护
 
-独立档案已有单档案和整库两种范围。依赖当前库、共享来源、表历史、TT 原生文件接口与后台任务。
+**2026-12-31 已确认 P01–P09**，详见[备份、恢复与空间维护](mnemosyne-v2-backup.md)。下表区分日用基线与独立版设计。
+
+**[B、E–J、O 与 P 共用](mnemosyne-v2-backup.md#变动历史与单个对象回看)**　模块、对象和聚焦字段共用变动历史。单个对象可按指定楼查看完整状态。逐楼资料以目标楼为准，#2400 补写 #2380，回退至 #2380 仍可见。区分撤销、纠正旧楼和修改当前资料。
 
 **[C 已定](mnemosyne-v2-summary.md#跨模块验收)**　备份恢复核对分段生效点、来源、人工保护及旧标记，不把未提交草稿当正式记录。
 
@@ -447,21 +451,23 @@
 
 | 编号 | 日用现状 | v2 建议与理由 |
 | --- | --- | --- |
-| P01 | TT 本机明文自动备份，前台检查当前活动档案，各档案独立轮换，间隔至少 30 分钟，正常保留最近 10 份自动副本 | **保留**　不轮询所有未聊分支。显示最近成功、等待、失败起点和重试。关闭应用或无变化时不保证连续恢复点。 |
-| P02 | 手动备份为新起点、固定副本、列文件、只校验所选、恢复前重新读取校验 | **保留**　手动、固定和历史保护文件与自动轮换分开。列表存在不能当作已验证能恢复。 |
-| P03 | 单档案包导出与导入，携带必要共享记录，在现库仅恢复目标档案 | **保留**　恢复范围和分支身份先预览。检查不会改动其他聊天和全库配置。 |
-| P04 | 整库核心包包含全部档案、必要来源和非秘密配置，校验后恢复到新库再切换 | **保留**　目前校验器识别包版本 1–19，单文件限制 512 MiB。版本可识别不代表每个旧档已实测可迁。恢复失败保留原库。 |
-| P05 | 宿主聊天、额外知识库、向量索引、渠道配置和核心包边界不同 | **合并**　备份中心列明每种包包含、另备和需重建的内容。索引重建可能调用模型，不能静默执行。 |
-| P06 | 核心包按存储区、记录数和字节统计，复制体积报告，查看旧视图及历史索引规模 | **保留**　作为独立诊断按需运行，列表日常打开不计算整个包。 |
-| P07 | 清理已替换历史、共享内容复用、选择节点与来源前缀压缩、无损整理到新库 | **保留**　把删除失效版本和无损重排分成两项。后台计算并验证共享引用、分支、审核和表历史，最终提交前再核对版本。 |
-| P08 | 列出现用库和旧库，禁用或解除禁用旧库 | **保留**　提示禁用不删除、不释放空间，且不代表切换活动库。禁止仅凭旧名称自动删库。 |
-| P09 | 备份 Worker、进度、健康记录、延后与重试、原生能力不可用时提示 | **合并**　归入统一任务与诊断入口，保留宿主能力差异、手工导出和后台失败可见性。 |
+| P01 | TT 本机明文自动备份，前台检查当前活动档案，各档案独立轮换，间隔至少 30 分钟，正常保留最近 10 份自动副本 | **重做**　默认 30 分钟可调。各档最近 7 份加此前 7 个活跃日各 1 份。无变化跳过，不轮询闲置分支。 |
+| P02 | 手动备份为新起点、固定副本、列文件、只校验所选、恢复前重新读取校验 | **保留**　手动和固定副本可命名、备注。显示剧情时间、末楼和现实日期时间。保护副本等不占轮换名额。恢复前重读校验。 |
+| P03 | 单档案包导出与导入，携带必要共享记录，在现库仅恢复目标档案 | **保留**　手动单档可附当前 TT 原生 JSONL，分别提取、核对绑定。无原聊天也可只读搜索、复制和导出历史正文。 |
+| P04 | 整库核心包包含全部档案、必要来源和非秘密配置，校验后恢复到新库再切换 | **重做**　目录与共享数据分块，按需导入一个或多个档案及依赖。完整恢复校验后切新库，保留原库。旧版 512 MiB 限制单列，物理分卷暂缓。 |
+| P05 | 宿主聊天、额外知识库、向量索引、渠道配置和核心包边界不同 | **合并**　列出随档、另备、可重建及失败项。恢复不自动调用模型，密钥排除。 |
+| P06 | 核心包按存储区、记录数和字节统计，复制体积报告，查看旧视图及历史索引规模 | **保留**　按需后台分析档案、索引、备份及旧库。区分磁盘占用、估算与导出体积，支持复制报告。 |
+| P07 | 清理已替换历史、共享内容复用、选择节点与来源前缀压缩、无损整理到新库 | **保留**　分开清理可重建数据、无损整理和预览后清理无引用失效版本。保护历史回退和共享依赖。 |
+| P08 | 列出现用库和旧库，禁用或解除禁用旧库 | **保留**　列明现用、旧库及回退条件。禁用不切库、不释放空间。只允许确认安全后手动删除非现用库。 |
+| P09 | 备份 Worker、进度、健康记录、延后与重试、原生能力不可用时提示 | **合并**　首页常显最近成功时间和末楼。相同楼号也标未备份修改。任务中心统一处理延后、进度、失败起点、重试及宿主能力差异。 |
 
-**先讨论**　希望首页长期显示哪些状态？建议常显最近一次成功时间，失败与长期未备份时提供直接入口。
+**[首版边界与验收](mnemosyne-v2-backup.md#首版边界与验收)**　暂缓跨模块统一历史浏览、任意区间整人回滚和外部备份多对象合并。保留现库同楼多项撤销、跨分支选择性导入及整库选档。
 
 源码与用例　[CoreBackupPanel.vue](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/components/CoreBackupPanel.vue) · [CoreLibraryPanel.vue](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/components/CoreLibraryPanel.vue) · [core-backups.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/mnemosyne/core-backups.ts) · [core-backup-runtime.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/mnemosyne/core-backup-runtime.ts) · [archive-package.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/mnemosyne/archive-package.ts) · [migration.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/mnemosyne/migration.ts) · [history-cleanup.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/mnemosyne/history-cleanup.ts) · [core-reorganization.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/mnemosyne/core-reorganization.ts) · [restore-verification.test.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/mnemosyne/restore-verification.test.ts)
 
 ## Q 模型通道、设置与更新
+
+**[P05 已定](mnemosyne-v2-backup.md#内容清单)**　整库只收非秘密配置，密钥另配，恢复不自动发起模型请求。
 
 副 API 与偏好从旧版演进，当前已有独立键、任务切换及宿主适配。依赖宿主配置、网络端点和具体任务。
 
@@ -489,6 +495,8 @@
 源码与用例　[settings/index.vue](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/pages/settings/index.vue) · [settings.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/api/settings.ts) · [client.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/api/client.ts) · [taskSender.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/api/taskSender.ts) · [rewrite.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/vector/rewrite.ts) · [embed.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/vector/embed.ts) · [update.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/memory/update.ts) · [settings-persistence.test.ts](https://github.com/Roballz/liminal-axis-mnemosyne/blob/1b46d7eb972d9874ba8029b60c6c131c5189c76d/src/api/settings-persistence.test.ts)
 
 ## R 外部读取、迁移与发布边界
+
+**[P03–P05 已定](mnemosyne-v2-backup.md#整库与选择性导入)**　选档只读取必要依赖。迁移保留原来源、逐楼及分段生效点和人工保护。旧包缺失历史时明示，不能用导入时间或当前末楼补造。
 
 这些功能很容易在只看九个页面时漏掉。原则是先辨别消费者，旧数据兼容与旧代码常驻分别决定。
 
@@ -560,4 +568,4 @@
 1. **第一阶段已盘完。** B 楼层审核、C 摘要与合并、D 模型输入与填表、O 档案与分支、N 前情与正文生成保护的首版需求已定。
 2. **第二阶段已盘完，共 22 项。** [E 人物名册与生活小档案](mnemosyne-v2-characters.md)（9 项）、[F 地点目录、空间关系与地图](mnemosyne-v2-map.md)（8 项）、[G 物品](mnemosyne-v2-items.md)（5 项）首版需求已定。
 3. **第三阶段已盘完，原盘点共 33 项。** H、I-A、I-B、I-C、J、K、L 已确认。范围包括 [H 局势、计划、悬念与伏笔](#h-局势计划悬念与伏笔)（4 项）、[I 剧情档案](#i-剧情档案)（I-A 原 11 项，另有 I-B 和 I-C）、[J 自定义表格与批量补表](#j-自定义表格与批量补表)（9 项）、[K 变量与结构化状态](#k-变量与结构化状态)（4 项）和 [L 额外知识库](#l-额外知识库)（5 项）。已明确自动写入、人工维护和模型可见范围，实施时核对跨入口一致性。
-4. **最后对齐运行和迁移边界。** [M 的首版召回方案](mnemosyne-v2-recall.md)已定。接下来核对 P、Q、R，再回到 A 安排全局入口和手机原型。正文精确检索纳入首版验证，时间树和按时间触发压缩仍留后续讨论。
+4. **最后对齐运行和迁移边界。** [M 的首版召回方案](mnemosyne-v2-recall.md)和 [P 备份与恢复](mnemosyne-v2-backup.md)已定。接下来核对 Q、R，再回到 A 安排全局入口和手机原型。正文精确检索纳入首版验证，时间树和按时间触发压缩仍留后续讨论。
