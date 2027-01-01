@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="zh-Hans"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Next · 第 01 批宿主模拟</title>
+<link rel="icon" href="data:,">
+<body style="text-shadow:4px 3px red;background:#eee">
+<div id="chat">模拟聊天</div><pre id="report" style="text-shadow:none;white-space:pre-wrap;overflow-wrap:anywhere">正在检查…</pre>
+<script type="module">
+const test = async () => {
+  let checks = 0, reads = 0, writes = 0, data = null, hostKeys = 0;
+  const tasks = [];
+  const started = performance.now();
+  const canMeasure = window.PerformanceObserver && PerformanceObserver.supportedEntryTypes.includes('longtask');
+  if (canMeasure) new PerformanceObserver(l => tasks.push(...l.getEntries())).observe({ entryTypes: ['longtask'] });
+  const assert = (ok, message) => { if (!ok) throw Error(message); checks++; };
+  const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+  const daily = () => 'daily';
+  window.mnemosyne_generateInterceptor = daily;
+  document.addEventListener('keydown', () => hostKeys++);
+  const key = 'mnemosyne.next.ui.v1';
+  Object.defineProperty(window, 'localStorage', { value: {
+    getItem(k) { assert(k === key, '越界读取'); reads++; return data; },
+    setItem(k,v) { assert(k === key, '越界写入'); writes++; data = v; }
+  }});
+  const next = () => document.querySelector('#mnemosyne-next-menu-item');
+  const host = () => document.querySelector('#mnemosyne-next-host');
+  const get = s => host().shadowRoot.querySelector(s);
+  const click = a => get('[data-do="' + a + '"]').click();
+  const manifest = await (await fetch('../release/manifest.json')).json();
+  const url = '../release/' + manifest.js;
+  await import(url);
+  const wrapper = document.createElement('div');
+  wrapper.innerHTML = '<div id="extensionsMenu"><button id="mnemosyne-menu-item">日用版</button></div>';
+  document.body.append(wrapper);
+  await wait(20);
+  const old = document.getElementById('mnemosyne-menu-item');
+  const menu = old.parentElement;
+  assert(next() && menu.childElementCount === 2 && !get('link') && !reads, '晚挂载与懒加载');
+  let initial = null;
+  const open = async () => {
+    menu.style.display = '';
+    next().click(); next().click();
+    for (let i = 0; i < 100 && !get('dialog[open]'); i++) await wait(40);
+    assert(get('dialog[open]') && menu.style.display === 'none', '打开试装界面');
+  };
+  await open();
+  await wait(130);
+  initial = performance.now();
+  const bounds = () => {
+    for (const s of ['.bar', 'main', 'nav']) {
+      const el = get(s);
+      assert(el.scrollWidth <= el.clientWidth + 1, '横溢 ' + s);
+    }
+  };
+  bounds();
+  assert(get('.scene') && get('nav').childElementCount === 6 && reads === 1, '首次首页');
+  const nodes = host().shadowRoot.querySelectorAll('*').length;
+  const navTop = () => get('nav').getBoundingClientRect().top < get('main').getBoundingClientRect().top;
+  assert(navTop() === (innerWidth >= 900), '按屏宽切换导航');
+  get('main').scrollTop = 88;
+  const scroll = get('main').scrollTop;
+  click('lin'); await wait(85);
+  click('chip'); await wait(85);
+  click('back'); await wait(85);
+  assert(get('h1').textContent === '林澈', '关联卡返回');
+  get('dialog').dispatchEvent(new Event('cancel', {cancelable:true}));
+  assert(get('.scene') && get('main').scrollTop === scroll, '返回首页定位');
+  for (let i=1;i<=5;i++) { await wait(60); click('tab:'+i); assert(get('h1') && get('nav [aria-current=page]').dataset.do === 'tab:'+i, '导航'); }
+  await wait(100);
+  click('tab:2'); click('world:1'); click('m7'); click('close');
+  await open();
+  assert(get('h1').textContent === 'M-7 录音机', '重开位置');
+  click('back'); click('search');
+  const input = get('input');
+  input.value = '林澈 m-7';
+  input.dispatchEvent(new Event('input', { bubbles:true }));
+  input.dispatchEvent(new KeyboardEvent('keydown', {key:'Enter', bubbles:true, composed:true}));
+  click('last'); click('back');
+  assert(get('input').value === '林澈 m-7' && hostKeys === 0, '样本搜索、按键隔离');
+  await wait(90);
+  click('back'); click('tab:0'); click('settings');
+  assert(reads === 1 && writes === 0, '纯浏览不重复读取或写入');
+  const picker = get('.theme-option');
+  click('pref:size:2'); click('pref:nav:1'); click('pref:reopen:1');
+  for (const theme of [1,0,2]) {
+    click('pref:theme:'+theme); click('pref:theme:'+theme);
+    assert(get('.theme-option') === picker && get('dialog').className === 'theme'+theme, '主题原地更新');
+    bounds();
+    await wait(45);
+  }
+  assert(writes === 6, '重复点击不写入');
+  get('textarea').value = '{}'; click('restore');
+  assert(writes === 6 && get('[role=alert]').textContent, '拒绝错误偏好');
+  click('close');
+  // Compare like for like. The first screen has empty recents and a different SVG set.
+  await open();
+  const count = () => host().shadowRoot.querySelectorAll('*').length;
+  const stableNodes = count();
+  assert(get('aside').querySelectorAll('.row').length === 7, '3 项固定、4 项最近访问');
+  for (let i=0;i<10;i++) {
+    await wait(65); click('lin'); await wait(65); click('close'); await wait(65); await open();
+    assert(count() === stableNodes, '相同主题和访问记录下，节点数保持稳定');
+  }
+  click('close');
+  await open();
+  assert(get('.scene') && navTop() && reads === 1 && writes === 6, '回到首页且不重读');
+  bounds();
+  const endNodes = host().shadowRoot.querySelectorAll('*').length;
+  assert(endNodes === stableNodes && host().shadowRoot.querySelectorAll('link').length === 1, '无重复挂载');
+  next().parentElement.remove(); await wait(20);
+  assert(menu.childElementCount === 2 && old.isConnected, '重建菜单');
+  const previous = host();
+  await import(url + '&remount=1');
+  await open();
+  assert(!previous.isConnected && menu.childElementCount === 2 && get('dialog.theme2') && reads === 2, '重挂与偏好恢复');
+  assert(window.mnemosyne_generateInterceptor === daily && writes === 6, '日用拦截器保留');
+  host().dispatchEvent(new Event('mnemosyne-next-dispose'));
+  await wait(70);
+  assert(!next() && !host() && old.isConnected && menu.childElementCount === 1, '停用只移除 Next');
+  return JSON.stringify({ checks, width:innerWidth, reads, writes, nodes, stableNodes, endNodes,
+    coldMs:canMeasure ? tasks.filter(t=>t.startTime>=started && t.startTime<initial).map(t=>Math.round(t.duration)) : null,
+    otherMs:canMeasure ? tasks.filter(t=>t.startTime>=initial).map(t=>Math.round(t.duration)) : null });
+};
+test().then(result => {
+  document.getElementById('report').textContent = 'PASS ' + result;
+  console.log('PASS', result);
+}).catch(error => {
+  document.getElementById('report').textContent = 'FAIL ' + error.message;
+  console.error('FAIL ' + error.stack);
+});
+</script></body></html>
