@@ -5,7 +5,9 @@ export const options = {
   theme: [0, 1, 2],
   size: [14, 16, 18],
   nav: ['auto', 'top', 'bottom'],
-  reopen: ['resume', 'home']
+  reopen: ['resume', 'home'],
+  retap: [true, false],
+  swipe: [true, false]
 };
 export const defaults = Object.fromEntries(Object.entries(options).map(([k, list]) => [k, list[0]]));
 
@@ -14,6 +16,11 @@ export function decode(text) {
   if (data?.version !== 1) throw new Error('偏好版本不匹配');
   const clean = {};
   for (const [k, values] of Object.entries(options)) {
+    // The original v1 export had four fields. Never migrate on a read.
+    if ((k === 'retap' || k === 'swipe') && !(k in data)) {
+      clean[k] = defaults[k];
+      continue;
+    }
     if (!values.includes(data[k])) throw new Error('界面偏好格式错误');
     clean[k] = data[k];
   }

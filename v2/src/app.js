@@ -1,3 +1,5 @@
+import { hostBack } from './tt-back.js?ver=__VERSION__';
+import { navigationGestures } from './gestures.js?ver=__VERSION__';
 import { icons } from './icons.js?ver=__VERSION__';
 import { cast, samples, pins, shortcuts, world, search } from './samples.js?ver=__VERSION__';
 import { themes, sections, preferences, defaults, encode, decode, options } from './state.js?ver=__VERSION__';
@@ -51,15 +53,18 @@ function detail(id) {
 }
 
 function settings() {
-  const labels = { size: ['标准', '大', '特大'], nav: ['随屏宽', '顶部', '底部'], reopen: ['继续浏览', '回到首页'] };
+  const labels = { size: ['标准', '大', '特大'], nav: ['随屏宽', '顶部', '底部'], reopen: ['继续浏览', '回到首页'],
+    retap: ['收起插件', '回到页首'], swipe: ['开启', '关闭'] };
   const choices = key => `<div class="choices panel">${labels[key].map((label, i) =>
     button('pref:' + key + ':' + i, label)).join('')}</div>`;
   const picker = themes.map((label, i) => button('pref:theme:' + i,
     `<span class="swatch theme${i}"></span><b class="grow">${label}</b>${icon('Check')}`, 'theme-option')).join('');
   return `<h1>界面设置</h1><p role="status"></p>` + group('主题', `<div class="panel">${picker}</div>`)
     + group('阅读字号', choices('size')) + group('导航位置', choices('nav')) + group('再次打开', choices('reopen'))
-    + `<details class="panel"><summary>备份与恢复界面偏好</summary>
-    <p>复制下方内容留存，或粘贴之前保存的偏好再点恢复。仅含本页四项设置。</p>
+    + group('再点当前一级导航', choices('retap')) + group('底栏下滑收起', choices('swipe'))
+    + `<p class="hint">进入详情后，点带箭头的当前导航返回一层。长按当前项后松开可直接收起。</p>
+    <details class="panel"><summary>备份与恢复界面偏好</summary>
+    <p>复制下方内容留存，或粘贴之前保存的偏好再点恢复。仅含界面设置。</p>
     <textarea aria-label="界面偏好" rows="3" maxlength="512" spellcheck="false"></textarea>
     <div class="choices">${button('restore', '恢复偏好') + button('reset', '恢复默认')}</div><small role="alert"></small></details>`;
 }
@@ -80,31 +85,53 @@ export function createPreview(root) {
   const find = s => dialog.querySelector(s);
   const main = find('main'), nav = find('nav');
   const recent = [];
-  const tabs = sections.map((_, i) => ({ page: 'tab:' + i, scroll: 0 }));
-  let active = 0, stack = [tabs[0]], worldTab = 0;
-  const current = () => stack[stack.length - 1];
+  // Remember small route records, never six mounted pages or copies of the story.
+  const routes = sections.map((_, i) => [{ page: 'tab:' + i, scroll: 0 }]);
+  let active = 0, worldTab = 0;
+  const stack = () => routes[active];
+  const current = () => stack()[stack().length - 1];
+  const adapter = hostBack(dialog, back);
+  const bottom = () => prefs.value.nav === 'bottom' ||
+    (prefs.value.nav === 'auto' && !window.matchMedia('(min-width:900px)').matches);
+  const cancelGesture = navigationGestures(dialog, nav, () => prefs.value.swipe && bottom(), collapse);
 
   function appearance() {
     const { theme, nav: position, size } = prefs.value;
-    dialog.className = 'theme' + theme;
-    dialog.dataset.nav = position;
-    dialog.style.setProperty('--size', size + 'px');
+    if (dialog.dataset.nav !== position) dialog.dataset.nav = position;
+    if (dialog.style.getPropertyValue('--size') !== size + 'px') dialog.style.setProperty('--size', size + 'px');
     if (nav.dataset.theme !== String(theme)) {
+      dialog.className = 'theme' + theme;
       nav.dataset.theme = theme;
-      nav.innerHTML = sections.map((label, i) => button('tab:' + i, icon(glyphs[theme][i]) + label)).join('');
-      markTab();
+      nav.innerHTML = sections.map((label, i) => button('tab:' + i, label)).join('');
     }
+    markTab();
     if (current().page !== 'settings') return;
     for (const el of main.querySelectorAll('[data-do^="pref:"]')) {
       const [, k, i] = el.dataset.do.split(':');
-      el.setAttribute('aria-pressed', String(options[k][i] === prefs.value[k]));
+      const pressed = String(options[k][i] === prefs.value[k]);
+      if (el.getAttribute('aria-pressed') !== pressed) el.setAttribute('aria-pressed', pressed);
     }
     find('[role="status"]').textContent = prefs.warning;
-    find('textarea').value = encode(prefs.value);
+    const frame = current();
+    find('details').open = !!frame.expanded;
+    find('textarea').value = frame.draft ?? encode(prefs.value);
     find('[role="alert"]').textContent = '';
   }
   function markTab() {
-    Array.from(nav.children).forEach((el, i) => el.setAttribute('aria-current', i === active ? 'page' : 'false'));
+    const nested = stack().length > 1;
+    Array.from(nav.children).forEach((el, i) => {
+      const selected = i === active;
+      const glyph = selected && nested ? 'ChevronLeft' : glyphs[prefs.value.theme][i];
+      const effect = nested ? '返回上一层' : prefs.value.retap ? '收起插件' : '回到页首';
+      const label = selected ? sections[i] + '，' + effect + '，长按收起' : sections[i];
+      if (el.dataset.glyph !== glyph) {
+        el.dataset.glyph = glyph;
+        el.innerHTML = icon(glyph, selected && nested ? 22 : 20) + sections[i];
+      }
+      if (el.getAttribute('aria-label') !== label) el.setAttribute('aria-label', label);
+      const state = selected ? 'page' : 'false';
+      if (el.getAttribute('aria-current') !== state) el.setAttribute('aria-current', state);
+    });
   }
   function results(query) {
     const ids = search(query);
@@ -112,6 +139,9 @@ export function createPreview(root) {
   }
   function content(page) {
     if (page === 'settings') return settings();
+    if (page === 'roster') return '<h1>人物名册</h1>' + group('在场人物', list(cast));
+    if (page === 'scope') return detail(page) + group('Android 系统返回',
+      '<p class="panel empty" data-back-status></p>');
     if (page === 'search') return '<h1>搜索样本</h1><input type="search" aria-label="搜索样本" maxlength="80" placeholder="人物、楼号、物品或多个关键词"><div class="results"></div>';
     if (!page.startsWith('tab:')) return detail(page);
     const title = `<h1>${sections[active]}</h1>`;
@@ -136,13 +166,14 @@ export function createPreview(root) {
       main.focus({ preventScroll: true });
       if (!scroll && main.scrollTop) main.scrollTop = 0;
     }
-    const nested = stack.length > 1;
+    const nested = stack().length > 1;
     find('[data-do="back"]').hidden = !nested;
     find('.sigil').hidden = nested;
     find('[data-do="search"]').hidden = page === 'search';
     find('[data-do="settings"]').hidden = page === 'settings';
-    nav.hidden = nested;
+    if (page !== 'settings') markTab();
     main.innerHTML = `<div class="${page === 'tab:0' ? 'wide' : 'page'}">${content(page)}</div>`;
+    if (page === 'scope') find('[data-back-status]').textContent = adapter.status;
     if (page === 'settings') appearance();
     if (page === 'search') {
       find('input').value = query;
@@ -150,13 +181,33 @@ export function createPreview(root) {
     }
     if (scroll) main.scrollTop = scroll;
   }
+  function savePosition() {
+    const frame = current();
+    frame.scroll = main.scrollTop;
+    if (frame.page === 'settings') frame.expanded = find('details').open;
+  }
+  function collapse() {
+    if (!dialog.open) return;
+    savePosition();
+    cancelGesture();
+    adapter.detach();
+    dialog.close();
+  }
   function back() {
-    if (stack.length === 1) return dialog.close();
-    stack.pop();
+    cancelGesture();
+    const focused = root.activeElement;
+    if (focused?.matches('input,textarea,[contenteditable=true]')) {
+      focused.blur();
+      main.focus({ preventScroll: true });
+      return;
+    }
+    if (stack().length === 1) return collapse();
+    stack().pop();
     render();
   }
   function navigate(action) {
-    if (action === 'close') return dialog.close();
+    if (!dialog.open) return;
+    if (action === 'close') return collapse();
     if (action === 'back') return back();
     const [kind, key, index] = action.split(':');
     if (kind === 'pref' || kind === 'restore' || kind === 'reset') {
@@ -169,18 +220,21 @@ export function createPreview(root) {
         find('[role="alert"]').textContent = '请粘贴完整的 v1 界面偏好。原设置已保留。';
         return;
       }
+      current().expanded = find('details').open;
+      if (kind !== 'pref') delete current().draft;
       if (prefs.set(next) || kind !== 'pref') appearance();
       if (kind !== 'pref' && !prefs.warning) find('[role="alert"]').textContent = '已恢复';
       return;
     }
-    current().scroll = main.scrollTop;
-    if (kind === 'tab' || action === 'roster') {
-      const target = action === 'roster' ? 2 : Number(key);
-      if (action === 'roster') { worldTab = 0; tabs[2].scroll = 0; }
-      if (target === active) { main.scrollTop = 0; return; }
-      active = target;
-      stack = [tabs[active]];
-      markTab();
+    if (kind === 'tab' && Number(key) === active) {
+      if (stack().length > 1) return back();
+      if (prefs.value.retap) return collapse();
+      main.scrollTop = 0;
+      return;
+    }
+    savePosition();
+    if (kind === 'tab') {
+      active = Number(key);
     } else if (kind === 'world') {
       if (worldTab === Number(key)) return;
       worldTab = Number(key);
@@ -192,9 +246,8 @@ export function createPreview(root) {
         recent.unshift(action);
         recent.splice(5);
       }
-      const previous = stack.findIndex(frame => frame.page === action);
-      if (previous >= 0) stack.length = previous + 1;
-      else stack.push({ page: action, scroll: 0 });
+      // Re-visiting an associated card still returns to the immediate source.
+      stack().push({ page: action, scroll: 0 });
     }
     render();
   }
@@ -207,33 +260,41 @@ export function createPreview(root) {
     if (target) navigate(target.dataset.do);
   });
   dialog.addEventListener('input', event => {
+    if (event.target.tagName === 'TEXTAREA') {
+      current().draft = event.target.value;
+      return;
+    }
     if (event.target.type !== 'search') return;
     current().query = event.target.value;
     results(current().query);
   });
   dialog.addEventListener('cancel', event => { event.preventDefault(); back(); });
+  dialog.addEventListener('close', () => {
+    // Native close events can arrive after a rapid reopen.
+    if (!dialog.open) { cancelGesture(); adapter.detach(); }
+  });
   appearance();
   return {
     open() {
       if (dialog.open) return;
-      // Let native modal focus settle on the light shell before the first content layout.
-      if (!main.firstChild) {
-        dialog.showModal();
-        render();
-        return;
-      }
-      if (prefs.value.reopen === 'home' && (stack.length > 1 || active !== 0)) {
+      const home = prefs.value.reopen === 'home';
+      const reset = home && (active !== 0 || stack().length > 1);
+      if (reset) {
         active = 0;
-        tabs[0].scroll = 0;
-        stack = [tabs[0]];
-        markTab();
-        render();
+        routes[0].length = 1;
+        current().scroll = 0;
       }
       dialog.showModal();
-      if (prefs.value.reopen === 'home') main.scrollTop = 0;
-      main.focus({ preventScroll: true });
+      adapter.attach();
+      if (!main.firstChild || reset) render();
+      else {
+        main.focus({ preventScroll: true });
+        main.scrollTop = home ? 0 : current().scroll;
+      }
     },
     dispose() {
+      cancelGesture();
+      adapter.detach();
       if (dialog.open) dialog.close();
       dialog.remove();
     }

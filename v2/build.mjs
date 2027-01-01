@@ -39,7 +39,7 @@ await mkdir(new URL('dist/', out), { recursive: true });
 await emit('manifest.json', JSON.stringify(manifest, null, 2) + '\n');
 await emit('dist/icons.js', '/* ' + license + ' */\nexport const icons = ' + JSON.stringify(paths, null, 2) + ';\n');
 await emit('dist/style.css', await read('src/style.css') + '\n' + art.map(m => m[0]).join('\n') + '\n');
-for (const name of ['index.js', 'app.js', 'state.js', 'samples.js']) {
+for (const name of ['index.js', 'app.js', 'state.js', 'samples.js', 'gestures.js', 'tt-back.js']) {
   await emit('dist/' + name, (await read('src/' + name)).replaceAll('__VERSION__', version));
 }
 await emit('README.md', (await read('install.md')).replaceAll('__VERSION__', version));

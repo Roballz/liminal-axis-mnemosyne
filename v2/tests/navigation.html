@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="zh-Hans"><meta charset="utf-8"><title>Next · 02a 单手导航</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,">
+<div id="extensionsMenu"><button>日用版</button></div><pre id="status">正在测试…</pre>
+<script type="module">
+import * as handlers from './tauri/main/services/back-navigation/back-handler-stack.js';
+async function test() {
+  let checks = 0, reads = 0, writes = 0, passed = 0;
+  const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+  const assert = (ok, note) => { if (!ok) throw Error(note); checks++; };
+  const back = () => {
+    if (handlers.consumeBackNavigationHandlers()) return true;
+    passed++;
+    return false;
+  };
+  window.__TAURITAVERN_HANDLE_BACK__ = back;
+  let raw = JSON.stringify({version:1,theme:0,size:18,nav:'bottom',reopen:'resume'});
+  Object.defineProperty(window,'localStorage',{ value:{
+    getItem() { reads++; return raw; },
+    setItem(k,v) { writes++; raw = v; }
+  }});
+  const menu = document.getElementById('extensionsMenu');
+  const host = () => document.getElementById('mnemosyne-next-host');
+  const root = () => host().shadowRoot;
+  const el = s => root().querySelector(s);
+  const action = name => el('[data-do="' + name + '"]');
+  const click = name => action(name).click();
+  const shown = () => !!el('dialog[open]');
+  const title = () => el('h1').textContent;
+  const tap = (target, type, x, y, id = 1) => target.dispatchEvent(new PointerEvent(type, {
+    bubbles:true,cancelable:true,pointerId:id,pointerType:'touch',isPrimary:id===1,clientX:x,clientY:y
+  }));
+  const trailingClick = target => target.dispatchEvent(new MouseEvent('click',{bubbles:true,detail:1}));
+  const stroke = (name, x, y, cancel=false) => {
+    const target = action(name);
+    tap(target,'pointerdown',0,0);
+    tap(target,'pointermove',x,y);
+    tap(target,cancel?'pointercancel':'pointerup',x,y);
+    trailingClick(target);
+  };
+  const open = async () => {
+    menu.style.display = '';
+    document.querySelector('#mnemosyne-next-menu-item').click();
+    for (let i=0;i<100 && !shown();i++) await wait(25);
+    await wait(40);
+    assert(shown() && handlers.count() === 1, '每次只挂一个返回处理');
+  };
+  const manifest = await (await fetch('../release/manifest.json')).json();
+  await import('../release/'+manifest.js);
+  assert(!handlers.count() && !reads, '未打开不接管');
+  await open();
+  click('tab:2'); click('lin'); click('chip');
+  assert(!el('nav').hidden && el('nav').getBoundingClientRect().height > 0, '详情保留底栏');
+  assert(action('tab:2').dataset.glyph === 'ChevronLeft' && action('tab:2').textContent === '世界', '原名和箭头');
+  click('tab:1'); click('search');
+  const input = el('input');
+  input.value='灯'; input.dispatchEvent(new Event('input',{bubbles:true}));
+  el('main').scrollTop = 70;
+  const y = el('main').scrollTop;
+  click('last');
+  click('tab:2'); assert(title() === '存储卡', '世界路径恢复');
+  click('tab:2'); assert(title() === '林澈', '当前项逐层回退');
+  click('tab:1'); assert(title() === '被抹去的五分钟', '记忆路径独立');
+  click('tab:1');
+  assert(el('input').value === '灯' && el('main').scrollTop === y, '搜索与滚动恢复');
+  el('input').focus();
+  assert(back() && el('input') && !el('input').matches(':focus'), '先退出输入');
+  assert(back() && title() === '记忆', '返回列表');
+  assert(back() && !shown() && !handlers.count(), '一级系统返回收起');
+  assert(!back() && passed === 1, '收起后让宿主处理');
+  await open();
+  click('tab:2'); click('tab:2');
+  assert(title() === '世界' && action('tab:2').dataset.glyph === 'Orbit', '恢复世界图标');
+  click('world:1'); click('m7'); click('settings');
+  assert(!el('nav').hidden && title() === '界面设置', '设置保留导航');
+  el('details').open = true;
+  el('textarea').value='草稿'; el('textarea').dispatchEvent(new Event('input',{bubbles:true}));
+  click('tab:4'); click('tab:2');
+  assert(el('details').open && el('textarea').value === '草稿', '切换保留偏好输入');
+  click('tab:2'); assert(title() === 'M-7 录音机','设置回原详情');
+  for (const [x,y,cancel] of [[23,3],[0,-36],[0,14],[0,32,true]]) {
+    stroke('tab:3',x,y,cancel);
+    assert(shown() && title() === 'M-7 录音机','横滑、上滑、短拖和取消不补点');
+  }
+  const target = action('tab:2');
+  tap(target,'pointerdown',0,0); tap(target,'pointerdown',0,0,2);
+  tap(target,'pointerup',0,32); trailingClick(target);
+  assert(shown() && title()==='M-7 录音机','多指取消');
+  stroke('tab:5',1,25);
+  assert(!shown() && !handlers.count(),'非当前项下滑也能收起');
+  await open();
+  assert(title()==='M-7 录音机','下滑不换页');
+  tap(target,'pointerdown',0,0); await wait(500);
+  tap(target,'pointerup',0,0); trailingClick(target);
+  assert(!shown() && !handlers.count(),'长按当前项收起');
+  await open();
+  assert(title()==='M-7 录音机','长按收起不退层');
+  assert(back() && el('[data-do="world:1"]').getAttribute('aria-pressed')==='true','世界子页签保留');
+  click('tab:5'); click('scope');
+  assert(el('[data-back-status]').textContent.includes('已收到'), '接收状态');
+  assert(reads === 1 && writes === 0,'所有导航无额外读写');
+  click('settings'); click('pref:swipe:1'); click('pref:retap:1');
+  click('tab:5'); click('tab:5'); click('tab:5');
+  stroke('tab:0',0,34);
+  assert(title()==='管理' && shown() && writes===2,'开关独立');
+  click('settings'); click('pref:retap:0'); click('pref:swipe:0'); click('pref:nav:1');
+  stroke('tab:3',0,34);
+  assert(title()==='界面设置' && shown(),'顶部导航不响应下滑');
+  click('tab:5'); click('tab:5');
+  assert(!shown() && handlers.count()===0, '一级再点收起');
+  await open();
+  for(let i=0;i<10;i++) { click('close'); await open(); }
+  assert(handlers.count()===1 && reads===1 && writes===5,'重复开关无累积');
+  host().dispatchEvent(new Event('mnemosyne-next-dispose'));
+  assert(!handlers.count() && !back() && window.__TAURITAVERN_HANDLE_BACK__===back,'卸载后返回原宿主');
+  return JSON.stringify({checks,reads,writes,passed});
+}
+test().then(result => {
+  document.getElementById('status').textContent = 'PASS ' + result;
+  console.log('PASS',result);
+}).catch(e=>console.error('FAIL ' + e.stack));
+</script></html>

@@ -1,4 +1,4 @@
-// Only TT/ST integration in the preview. No host engine, chat or settings imports.
+// Menu adapter. The optional Android Back adapter lives in tt-back.js.
 const hostId = 'mnemosyne-next-host';
 const menuId = 'mnemosyne-next-menu-item';
 const teardown = 'mnemosyne-next-dispose';

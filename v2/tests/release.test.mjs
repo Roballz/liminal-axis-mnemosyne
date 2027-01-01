@@ -16,7 +16,7 @@ test('TT manifest, isolated files, same-version relative imports only', async ()
   assert(!('generate_interceptor' in manifest));
   assert(!('css' in manifest));
   const names = await readdir(new URL('../release/dist/', import.meta.url));
-  assert.deepEqual(names.sort(), ['app.js', 'icons.js', 'index.js', 'samples.js', 'state.js', 'style.css']);
+  assert.deepEqual(names.sort(), ['app.js', 'gestures.js', 'icons.js', 'index.js', 'samples.js', 'state.js', 'style.css', 'tt-back.js']);
   for (const name of names) {
     const source = await read('dist/' + name);
     assert(!source.includes('__VERSION__'));
@@ -50,7 +50,7 @@ test('sample paths are closed, multi-term lookup stays local', () => {
   assert.deepEqual(search('<script>'), []);
   assert.equal(cast.length, 3);
 });
-test('one read, no writes on startup or repeated selection, only four recoverable settings', () => {
+test('one read, no writes on startup or repeated selection, only recoverable settings', () => {
   const data = new Map([['daily', 'unchanged']]);
   let reads = 0, writes = 0;
   const store = () => ({
@@ -60,7 +60,7 @@ test('one read, no writes on startup or repeated selection, only four recoverabl
   const prefs = preferences(store);
   assert.deepEqual(prefs.value, defaults);
   assert.equal(writes, 0);
-  const next = { theme: 2, size: 18, nav: 'bottom', reopen: 'home' };
+  const next = { ...defaults, theme: 2, size: 18, nav: 'bottom', reopen: 'home' };
   prefs.set({ ...next, ignored: 'secret' });
   assert(!prefs.set(next));
   assert.equal(data.get(key), encode(next));
