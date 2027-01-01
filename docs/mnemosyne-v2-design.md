@@ -4,6 +4,8 @@
 
 **界面定稿**　[三套主题与交互约定](mnemosyne-v2-r4.md) · [R4 离线可点击原型](prototypes/Mnemosyne-v2-Prototypes-R4.html) · [三处待改](mnemosyne-v2-r4.md#三处待改)。保留数码档案馆、深空终端、现代典藏。原型未覆盖的能力、规则和验收场景继续按各模块原方案执行。
 
+**开发准备（待审）**　[开工前审核](mnemosyne-v2-preflight.md) · [八部分开工计划](mnemosyne-v2-kickoff.md) · [云端分批与编号对照](mnemosyne-v2-batches.md)。下文仍为已确认的产品设计。
+
 ## 一、已定的设计选择
 
 | 使用场景 | 首版决定 | 暂缓或留待验证 |
