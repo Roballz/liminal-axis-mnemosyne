@@ -74,6 +74,7 @@ async function test() {
   assert(title() === '世界' && action('tab:2').dataset.glyph === 'Orbit', '恢复世界图标');
   click('world:1'); click('m7'); click('settings');
   assert(!el('nav').hidden && title() === '界面设置', '设置保留导航');
+  click('view:look');
   el('details').open = true;
   el('textarea').value='草稿'; el('textarea').dispatchEvent(new Event('input',{bubbles:true}));
   click('tab:4'); click('tab:2');
@@ -100,11 +101,11 @@ async function test() {
   click('tab:5'); click('scope');
   assert(el('[data-back-status]').textContent.includes('已收到'), '接收状态');
   assert(reads === 1 && writes === 0,'所有导航无额外读写');
-  click('settings'); click('pref:swipe:1'); click('pref:retap:1');
+  click('settings'); click('view:look'); click('pref:swipe:1'); click('pref:retap:1');
   click('tab:5'); click('tab:5'); click('tab:5');
   stroke('tab:0',0,34);
   assert(title()==='管理' && shown() && writes===2,'开关独立');
-  click('settings'); click('pref:retap:0'); click('pref:swipe:0'); click('pref:nav:1');
+  click('settings'); click('view:look'); click('pref:retap:0'); click('pref:swipe:0'); click('pref:nav:1');
   stroke('tab:3',0,34);
   assert(title()==='界面设置' && shown(),'顶部导航不响应下滑');
   click('tab:5'); click('tab:5');

@@ -80,6 +80,7 @@ const test = async () => {
   await wait(90);
   click('back'); click('tab:0'); click('settings');
   assert(reads === 1 && writes === 0, '纯浏览不重复读取或写入');
+  click('view:look');
   const picker = get('.theme-option');
   click('pref:size:2'); click('pref:nav:1'); click('pref:reopen:1');
   for (const theme of [1,0,2]) {

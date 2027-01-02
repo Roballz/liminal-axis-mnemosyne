@@ -17,7 +17,20 @@ function install() {
   entry.innerHTML = '<a class="list-group-item" href="#" id="' + menuId + '" title="' + title +
     '"><i class="fa-solid fa-layer-group" aria-hidden="true"></i><span>' + title + '</span></a>';
   const label = entry.querySelector('span');
-  let preview, loading = false, disposed = false;
+  let preview, updater, loading = false, disposed = false;
+  function showUpdate() {
+    const info = updater?.state;
+    const msg = title + (info?.ready ? ' · 待刷新' : info?.available ? ' · 新版 ' + info.latest : '');
+    if (!loading && label.textContent !== msg) label.textContent = msg;
+    preview?.syncUpdates();
+  }
+  const updatesReady = import('./updates.js?ver=__VERSION__').then(({ createUpdates }) => {
+    if (disposed) return;
+    updater = createUpdates({
+      notify: showUpdate,
+      guard: () => preview?.updateGuard() ?? '请重新打开 Next'
+    });
+  }).catch(error => console.warn('[Mnemosyne Next] 版本检查不可用', error));
 
   function styles() {
     const link = document.createElement('link');
@@ -37,12 +50,13 @@ function install() {
     try {
       if (!preview) {
         label.textContent = title + ' · 加载中…';
-        const [app] = await Promise.all([import('./app.js?ver=__VERSION__'), styles()]);
+        const [app] = await Promise.all([import('./app.js?ver=__VERSION__'), styles(), updatesReady]);
         if (disposed || !host.isConnected) return;
-        preview = app.createPreview(root);
+        preview = app.createPreview(root, updater);
       }
       preview.open();
-      label.textContent = title;
+      loading = false;
+      showUpdate();
       if (entry.parentElement?.id === 'extensionsMenu') entry.parentElement.style.display = 'none';
     } catch (error) {
       if (disposed) return;
@@ -78,6 +92,7 @@ function install() {
   function dispose() {
     disposed = true;
     observer.disconnect();
+    updater?.dispose();
     preview?.dispose();
     entry.remove();
     host.remove();

@@ -1,7 +1,8 @@
 {
   "name": "mnemosyne-next",
   "private": true,
-  "version": "0.2.0",
+  "version": "0.3.0",
+  "releaseNotes": "新增四档列表密度、模块覆盖、阅读排版与动效预览。新增 Next 版本检查、确认安装和安装后刷新。",
   "type": "module",
   "engines": { "node": ">=20" },
   "scripts": {

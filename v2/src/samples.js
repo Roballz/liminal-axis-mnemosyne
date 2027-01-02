@@ -45,7 +45,7 @@ export const samples = {
   organize: card('资料整理', '待核对 · 1 项', 'Folders', '本楼将录音机和存储卡分开记录。可查看两件物品的去向。', ['m7', 'chip']),
   choose: card('本轮指定注入', '候选示例 · 未指定', 'ScanLine', '可查看资料内容。本批不改变提示词或下一轮发送内容。', ['chart', 'log']),
   scope: card('试装范围', 'Mnemosyne Next · v__VERSION__', 'ShieldCheck',
-    '第 02a 批 · 单手导航试装\n本版只保存界面偏好。没有读取聊天、接管生成、调用模型或写入日用档案。\n故事与待办均为示例，未接入备份。可在扩展管理中单独停用 Next 并重载。', [])
+    '第 02b 批 · 阅读与外观试装\n只保存界面偏好，后台检查 Next 新版。更新前检查生成及草稿状态，不发送聊天数据，不接管生成或读写日用档案。\n故事与待办均为示例，未接入备份。可在扩展管理中单独停用 Next 并重载。', [])
 };
 
 export function search(query) {

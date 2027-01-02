@@ -2,13 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { classifyStroke } from '../release/dist/gestures.js';
 import { hostBack } from '../release/dist/tt-back.js';
-import { decode, encode, preferences } from '../release/dist/state.js';
+import { decode, encode, preferences, defaults } from '../release/dist/state.js';
 
-test('old v1 preferences receive only the two new defaults, without a migration write', () => {
+test('old v1 preferences receive defaults for new fields, without a migration write', () => {
   const old = { theme: 1, size: 16, nav: 'bottom', reopen: 'resume' };
   const prefs = preferences(() => ({ getItem: () => encode(old), setItem: assert.fail }));
-  assert.deepEqual(prefs.value, { ...old, swipe: true, retap: true });
-  assert.deepEqual(decode(encode({ ...old, swipe: false })), { ...old, retap: true, swipe: false });
+  assert.deepEqual(prefs.value, { ...defaults, ...old, swipe: true, retap: true });
+  assert.deepEqual(decode(encode({ ...old, swipe: false })), { ...defaults, ...old, retap: true, swipe: false });
   assert.throws(() => decode(encode({ ...old, swipe: 1 })));
   assert.throws(() => decode(encode({ ...old, retap: null })));
 });

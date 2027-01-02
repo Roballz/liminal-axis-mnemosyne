@@ -16,12 +16,13 @@ test('TT manifest, isolated files, same-version relative imports only', async ()
   assert(!('generate_interceptor' in manifest));
   assert(!('css' in manifest));
   const names = await readdir(new URL('../release/dist/', import.meta.url));
-  assert.deepEqual(names.sort(), ['app.js', 'gestures.js', 'icons.js', 'index.js', 'samples.js', 'state.js', 'style.css', 'tt-back.js']);
+  assert.deepEqual(names.sort(), ['app.js', 'gestures.js', 'icons.js', 'index.js', 'reading.js', 'samples.js', 'state.js', 'style.css', 'tt-back.js', 'updates.js']);
   for (const name of names) {
     const source = await read('dist/' + name);
     assert(!source.includes('__VERSION__'));
     if (!name.endsWith('.js')) continue;
-    assert.doesNotMatch(source, /SillyTavern|extension_settings|indexedDB|generateInterceptor|registerMacro|eventSource|fetch\(|XMLHttpRequest|setInterval\(|setTimeout\(/);
+    assert.doesNotMatch(source, /extension_settings|indexedDB|generateInterceptor|registerMacro|eventSource|XMLHttpRequest|setInterval\(|setTimeout\(/);
+    if (name !== 'updates.js') assert.doesNotMatch(source, /SillyTavern|\bfetch\b|raw\.githubusercontent/);
     for (const [, path, query] of source.matchAll(/['"]\.\/([\w.]+)(\?[^'"]+)?['"]/g)) {
       assert(names.includes(path));
       assert.equal(query, suffix);

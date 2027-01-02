@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="zh-Hans"><meta charset="utf-8"><title>Next · 02b 阅读与列表</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,">
+<div id="extensionsMenu"></div><pre id="report">正在测试…</pre>
+<script type="module">
+async function test() {
+  let reads = 0, writes = 0, checks = 0, raw = null;
+  const wait = ms => new Promise(resolve => setTimeout(resolve,ms));
+  const check = (ok,note) => { if (!ok) throw Error(note); checks++; };
+  Object.defineProperty(window,'localStorage',{value:{
+    getItem() { reads++; return raw; }, setItem(k,v) { writes++; raw = v; }
+  }});
+  const host = () => document.getElementById('mnemosyne-next-host');
+  const el = sel => host().shadowRoot.querySelector(sel);
+  const click = key => el('[data-do="'+key+'"]').click();
+  const change = (node,value,type='change') => {
+    node.value = value;node.dispatchEvent(new Event(type,{bubbles:true}));
+  };
+  const url='../release/'+(await (await fetch('../release/manifest.json')).json()).js;
+  async function load(suffix) {
+    await import(url+suffix);
+    document.querySelector('#mnemosyne-next-menu-item').click();
+    for(let i=0;i<80&&!el('dialog[open]');i++) await wait(40);
+    check(el('dialog[open]'),'启动');
+  }
+  await load('');
+  click('settings');
+  const row = el('.density-demo .row');
+  const heights=[];
+  for(let i=0;i<4;i++) {
+    click('density:'+i);
+    check(el('.density-demo .row')===row,'只调整密度，不重挂');
+    heights.push(row.offsetHeight);
+  }
+  check(heights.every((h,i)=>h>=44 && (!i || heights[i-1]>h)),'密度和触控范围 '+heights);
+  check(el('.row[data-do=m7] .brief').innerText.includes('待核对'),'极紧凑保留待核对');
+  const selector = el('[data-scope]');
+  change(selector,'world');click('density:2');
+  change(selector,'people');click('density:0');click('inherit');
+  check(el('.density-demo').dataset.density==='compact','恢复跟随世界');
+  click('density:1');
+  const slider = el('[data-reading=textSize]');
+  const before = writes;
+  for (let i=0;i<90;i++) change(slider,14+i%9,'input');
+  check(el('[data-reading=textSize]')===slider && before===writes && reads===1,'拖动时不重复写入');
+  check(getComputedStyle(el('.reading-demo p')).fontSize==='22px','预览最大字号');
+  change(slider,22);
+  check(writes===before+1,'松开写入一次');
+  const spacing = el('[data-reading=spacing]');
+  change(spacing,2.4,'input'); change(spacing,2.4);
+  click('pref:font:3');
+  const font = el('[data-reading=custom]');
+  change(font,'Noto Serif CJK SC','input'); change(font,'Noto Serif CJK SC');
+  click('pref:motion:2');
+  click('view:look');click('pref:size:2');
+  for (const i of [0,1,2]) {
+    click('pref:theme:'+i);click('view:read');
+    check(el('main').scrollWidth===el('main').clientWidth,'窄屏不横溢');
+    click('view:look');
+  }
+  const snapshot = el('textarea').value;
+  check(snapshot===raw && !raw.includes('草稿'),'导出');
+  click('tab:2');
+  check(el('main').dataset.density==='standard','人物覆盖');
+  click('world:1');
+  check(el('main').dataset.density==='compact','物品继承世界');
+  click('m7');
+  const style=getComputedStyle(el('article p'));
+  check(style.fontSize==='22px' && Math.abs(parseFloat(style.lineHeight)-52.8)<.1,'正文独立字号和行距');
+  check(style.fontFamily.includes('Noto Serif CJK SC'),'字体');
+  click('tab:1');
+  check(el('main').dataset.density==='minimal','记忆继承全局');
+  check(el('dialog').dataset.motion==='off','关闭动效');
+  await load('&remount=1');
+  check(reads===2 && el('main').dataset.density==='minimal','重挂恢复');
+  click('settings'); click('view:look'); click('reset');
+  change(el('textarea'),snapshot,'input'); click('restore');
+  check(raw===snapshot && reads===2,'偏好往返');
+  click('close');
+  return JSON.stringify({checks,reads,writes,heights});
+}
+test().then(r=>{document.querySelector('#report').textContent='PASS '+r;console.log('PASS',r);})
+.catch(e=>console.error('FAIL '+e.stack));
+</script></html>
