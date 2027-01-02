@@ -1,5 +1,7 @@
 # Mnemosyne Next 开发与交付
 
+**每次做界面**　[跨模块前端基线](../docs/mnemosyne-v2-frontend.md) · [R4](../docs/mnemosyne-v2-r4.md) · [02d 定稿](../docs/prototypes/Mnemosyne-02d-Settings.html)。新增功能没有样图时也依此设计。
+
 源码、测试、设计及进度都在原仓库的 `refactor/mnemosyne-v2`。日用版保留在 `work/daily-memory-mvp-baibai`。这里的 `v2/` 是独立构建入口，原仓库根清单仍属于旧插件。TT 试装使用 [Next 的 main](https://github.com/Roballz/liminal-axis-mnemosyne-next)，按 [试装说明](install.md) 操作，以 Next 根清单的版本为准。
 
 ## 构建与验证

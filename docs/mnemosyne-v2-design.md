@@ -1,5 +1,7 @@
 # Mnemosyne v2 · 首版设计共识
 
+**后续前端接入**　先读[跨模块前端基线](mnemosyne-v2-frontend.md)和[02d 设置原型](prototypes/Mnemosyne-02d-Settings.html)。包括没有样图的新功能。设置、悬浮球、气泡及控件以 02d 为准，其余沿用 R4 和已确认更正。
+
 2027-01-02 更新 · 适用范围为独立插件的首版设计。下面的「已定」表示需求已确认，执行进度另见[分批计划](mnemosyne-v2-kickoff.md)，不代表已经迁移或完成手机验收。若与 11 月的时间树草案存在差异，首版以本文为准。
 
 **界面定稿**　[三套主题与交互约定](mnemosyne-v2-r4.md) · [R4 离线可点击原型](prototypes/Mnemosyne-v2-Prototypes-R4.html) · [三处待改](mnemosyne-v2-r4.md#三处待改)。保留数码档案馆、深空终端、现代典藏。原型未覆盖的能力、规则和验收场景继续按各模块原方案执行。
