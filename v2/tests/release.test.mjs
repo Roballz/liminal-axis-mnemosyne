@@ -16,15 +16,19 @@ test('TT manifest, isolated files, same-version relative imports only', async ()
   assert(!('generate_interceptor' in manifest));
   assert(!('css' in manifest));
   const names = await readdir(new URL('../release/dist/', import.meta.url));
-  assert.deepEqual(names.sort(), ['app.js', 'gestures.js', 'icons.js', 'index.js', 'reading.js', 'samples.js', 'state.js', 'style.css', 'tt-back.js', 'updates.js']);
+  assert.deepEqual(names.sort(), ['app.js', 'chat-settings.js', 'chat.js', 'draft.js', 'fonts', 'gestures.js', 'icons.js', 'index.js', 'layers.js', 'media.js', 'reading.js', 'samples.js', 'state.js', 'style.css', 'tt-back.js', 'updates.js']);
   for (const name of names) {
+    if (name==='fonts') continue;
     const source = await read('dist/' + name);
     assert(!source.includes('__VERSION__'));
     if (!name.endsWith('.js')) continue;
-    assert.doesNotMatch(source, /extension_settings|indexedDB|generateInterceptor|registerMacro|eventSource|XMLHttpRequest|setInterval\(|setTimeout\(/);
+    assert.doesNotMatch(source, /extension_settings|generateInterceptor|registerMacro|eventSource|XMLHttpRequest|setInterval\(/);
+    if (!['media.js','chat-settings.js'].includes(name)) assert.doesNotMatch(source,/indexedDB/);
+    if (name!=='chat.js') assert.doesNotMatch(source,/setTimeout\(/);
     if (name !== 'updates.js') assert.doesNotMatch(source, /SillyTavern|\bfetch\b|raw\.githubusercontent/);
     for (const [, path, query] of source.matchAll(/['"]\.\/([\w.]+)(\?[^'"]+)?['"]/g)) {
-      assert(names.includes(path));
+      if (name==='media.js' && path==='fonts') continue;
+      assert(names.includes(path),path+' in '+name);
       assert.equal(query, suffix);
     }
   }

@@ -35,7 +35,7 @@ const test = async () => {
   await wait(20);
   const old = document.getElementById('mnemosyne-menu-item');
   const menu = old.parentElement;
-  assert(next() && menu.childElementCount === 2 && !get('link') && !reads, '晚挂载与懒加载');
+  assert(next() && menu.childElementCount === 2 && !get('link') && reads<=1, '晚挂载，悬浮球共享偏好且主面板懒加载');
   let initial = null;
   const open = async () => {
     menu.style.display = '';

@@ -48,7 +48,7 @@ async function test() {
   };
   const manifest = await (await fetch('../release/manifest.json')).json();
   await import('../release/'+manifest.js);
-  assert(!handlers.count() && !reads, '未打开不接管');
+  assert(!handlers.count() && reads<=1, '未打开不接管，悬浮球至多读一次偏好');
   await open();
   click('tab:2'); click('lin'); click('chip');
   assert(!el('nav').hidden && el('nav').getBoundingClientRect().height > 0, '详情保留底栏');

@@ -15,18 +15,33 @@ export function densityFor(prefs, scope) {
 export function fontName(text) {
   return typeof text === 'string' && text.length <= 80 && /^[\p{L}\p{M}\p{N} ._()-]*$/u.test(text);
 }
+export const actions = ['open', 'quick', 'map', 'injection', 'organize', 'choose', 'tasks', 'chat'];
+export const levels = ['off', 'error', 'all'];
+// [minimum, maximum, increment, default]. Ball coordinates are percentages of available travel.
+export const ranges = {
+  diameter: [40,72,1,51], alpha: [45,100,5,95], x: [0,100,1,100], y: [0,100,1,64],
+  width: [145,320,1,196], height: [28,72,2,34], bubbleSize: [10,18,1,12],
+  opacity: [30,100,1,83], duration: [1,10,1,3]
+};
+export const topics = { manual:'手动任务', recall:'正文召回', summary:'摘要与整理', backup:'自动备份', archive:'正文与归档' };
 export const options = {
   theme: [0, 1, 2],
-  size: [14, 16, 18],
+  size: [14, 16, 18, 12, 10],
   nav: ['auto', 'top', 'bottom'],
   reopen: ['resume', 'home'],
   retap: [true, false],
   swipe: [true, false],
-  font: ['system', 'sans', 'serif', 'custom'],
+  font: ['system', 'sans', 'serif', 'custom', 'wenkai', 'song', 'hei', 'zhuque', 'upload'],
+  ball: [true,false], shape: ['circle','square','diamond'], dock: ['snap','free','half'],
+  symbol: ['orbit','book','star','photo'], tap: actions, hold: actions, place: ['near','top','middle'],
+  shade: [true,false], glass: [true,false],
+  ...Object.fromEntries(Object.keys(topics).map(k => [k,levels])),
   motion: ['normal', 'reduced', 'off']
 };
 export const defaults = {
   ...Object.fromEntries(Object.entries(options).map(([k, list]) => [k, list[0]])),
+  ...Object.fromEntries(Object.entries(ranges).map(([k,v]) => [k,v[3]])),
+  hold:'quick', manual:'all', recall:'error', summary:'all', backup:'error', archive:'all', fontId:'',
   density: 'standard', overrides: {}, textSize: 16, spacing: 1.95, custom: ''
 };
 
@@ -40,7 +55,15 @@ export function decode(text) {
     if (!values.includes(data[k])) throw new Error('界面偏好格式错误');
     clean[k] = data[k];
   }
-  const { density = defaults.density, overrides = {}, textSize = data.size,
+  for (const [key,[min,max,step]] of Object.entries(ranges)) {
+    if (!(key in data)) continue;
+    const n = data[key];
+    if (!Number.isInteger(n) || n < min || n > max || (n-min)%step) throw Error('聊天外观参数无效');
+    clean[key] = n;
+  }
+  if (typeof data.fontId === 'string' && /^f[0-9a-f]{24}$/.test(data.fontId)) clean.fontId = data.fontId;
+  if (clean.font === 'upload' && !clean.fontId) throw Error('缺少字体标识');
+  const { density = defaults.density, overrides = {}, textSize = Math.max(data.size, 14),
     spacing = defaults.spacing, custom = '' } = data;
   if (!densities.includes(density) || !Number.isInteger(textSize) || textSize < 14 || textSize > 22 ||
       typeof spacing !== 'number' || spacing < 1.5 || spacing > 2.4 ||

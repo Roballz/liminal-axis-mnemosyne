@@ -1,8 +1,8 @@
 {
   "name": "mnemosyne-next",
   "private": true,
-  "version": "0.3.0",
-  "releaseNotes": "新增四档列表密度、模块覆盖、阅读排版与动效预览。新增 Next 版本检查、确认安装和安装后刷新。",
+  "version": "0.4.0",
+  "releaseNotes": "02c 新增悬浮球、状态气泡、快捷菜单、底部详情与长文草稿。内置四款中文字体，支持本机导入，界面字号增加小和特小。含约 29 MiB 字库。",
   "type": "module",
   "engines": { "node": ">=20" },
   "scripts": {

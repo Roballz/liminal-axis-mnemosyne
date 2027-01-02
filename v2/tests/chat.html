@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="zh-Hans"><meta charset="utf-8"><title>Next · 02c 聊天交互</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,">
+<div id="extensionsMenu"></div><pre id="report"></pre>
+<form id="send_form" style="position:fixed;bottom:0;height:110px"><textarea id="send_textarea">模拟宿主草稿</textarea></form>
+<script type="module">
+import * as handlers from './tauri/main/services/back-navigation/back-handler-stack.js';
+async function test() {
+  let checks=0, reads=0, writes=0, raw=null;
+  const assert=(ok,note)=>{if(!ok)throw Error(note);checks++;};
+  const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+  const until=async (fn,note)=>{for(let i=0;i<160&&!fn();i++)await wait(25);assert(fn(),note);};
+  const back=window.__TAURITAVERN_HANDLE_BACK__=()=>handlers.consumeBackNavigationHandlers();
+  Object.defineProperty(window,'localStorage',{value:{
+    getItem(){reads++;return raw;}, setItem(k,v){writes++;raw=v;}
+  }});
+  const host=()=>document.querySelector('#mnemosyne-next-host');
+  const root=()=>host().shadowRoot;
+  const el=s=>root().querySelector(s);
+  const click=k=>el('[data-do="'+k+'"]').click();
+  const action=k=>el('[data-layer="'+k+'"]').click();
+  const opened=()=>!!el('dialog[open]');
+  const manifest=await (await fetch('../release/manifest.json')).json();
+  const url='../release/'+manifest.js;
+  const menu=()=>document.querySelector('#mnemosyne-next-menu-item').click();
+  const input=(e,v,type='input')=>{e.value=v;e.dispatchEvent(new Event(type,{bubbles:true}));};
+  const send=(e,type,x,y,id=1)=>e.dispatchEvent(new PointerEvent(type,{
+    bubbles:true,cancelable:true,isPrimary:id===1,pointerId:id,clientX:x,clientY:y,pointerType:'touch'
+  }));
+  const trailing=el=>el.dispatchEvent(new MouseEvent('click',{bubbles:true,detail:1,cancelable:true}));
+  const ball=()=>el('.mn-area .mn-ball');
+  await import(url);
+  await until(()=>ball()?.style.transform,'球已定位');
+  assert(!el('dialog') && !el('link') && reads===1 && !writes,'不提前打开主面板');
+  assert(ball().getBoundingClientRect().bottom<=document.querySelector('form').getBoundingClientRect().top,'避开输入框');
+  send(ball(),'pointerdown',innerWidth-25,400);
+  const start=performance.now();
+  for(let i=0;i<100;i++)send(ball(),'pointermove',innerWidth-25-i*(innerWidth-25)/100,400-i);
+  const dragMs=performance.now()-start;
+  assert(!writes,'拖动不存档');
+  send(ball(),'pointerup',2,182);
+  trailing(ball());await wait(80);
+  assert(writes===1 && reads===1 && !opened() && ball().getBoundingClientRect().left<2,'吸附且不补点');
+  send(ball(),'pointerdown',22,200);send(ball(),'pointercancel',22,200);trailing(ball());
+  send(ball(),'pointerdown',22,200);send(ball(),'pointerdown',42,210,2);send(ball(),'pointerup',22,200);trailing(ball());
+  await wait(40);
+  assert(!opened() && writes===1,'取消和多指');
+  ball().click();
+  await until(()=>opened() && handlers.count()===1,'短按打开');
+  click('tab:2');click('lin');click('close');
+  send(ball(),'pointerdown',20,200);await wait(480);send(ball(),'pointerup',21,200);trailing(ball());
+  await until(()=>el('dialog[data-peek] .sheet') && handlers.count()===1,'长按快捷菜单');
+  action('map');assert(el('.sheet-title').textContent.includes('当前地图'),'快捷地图');
+  const title=el('.sheet-title');
+  send(title,'pointerdown',120,500);send(title,'pointerup',120,410);
+  assert(el('.sheet.lifted'),'拉起面板');
+  send(title,'pointerdown',120,410);send(title,'pointerup',120,500);
+  assert(!el('.sheet.lifted') && el('.sheet'),'下滑还原');
+  assert(back() && el('.sheet-title').textContent.includes('快捷操作'),'底部面板逐层返回');
+  assert(back() && !opened() && handlers.count()===0,'回到聊天');
+  ball().click();
+  assert(el('h1').textContent==='林澈','原档案位置未变');
+  click('peek:lin');action('edit');action('expand');
+  const long='合成正文\n'.repeat(2500);
+  const area=el('.editor textarea');
+  input(area,long);area.focus();area.setSelectionRange(101,123);area.scrollTop=320;
+  const scroll=area.scrollTop;
+  action('close');
+  assert(!opened() && !el('.editor') && writes===1,'收起卸下编辑器，不写长文');
+  menu();await wait(35);
+  const resumed=el('.editor textarea');
+  assert(resumed.value===long && resumed.selectionStart===101 && resumed.selectionEnd===123,'恢复草稿选区');
+  assert(el('.editor.expanded') && resumed.scrollTop===scroll,'恢复滚动与全屏');
+  assert(back() && el('.editor') && root().activeElement!==resumed,'优先退出输入');
+  assert(back() && el('[data-layer=drop]'),'编辑返回有保护');
+  action('back');assert(el('.editor textarea').value===long,'继续编辑');
+  action('keep');click('tab:5');click('tasks');action('draft:lin');
+  assert(el('.editor textarea').value===long,'跨模块继续草稿');
+  action('back');action('drop');action('back');
+  click('pick:samples');
+  input(el('.sheet input'),'林澈');action('range');action('ok');
+  assert(el('.sheet-title').textContent.includes('1') && el('.sheet').textContent.includes('林澈'),'只批选搜索结果');
+  action('back');
+  click('scope');assert(el('.cap') && el('main').textContent.includes('Worker'),'能力页');
+  click('settings');click('pick:scope');
+  assert(el('.pick-list [aria-pressed=true]'),'选择器定位');
+  input(el('.sheet input'),'人物');action('pick:4');
+  assert(el('[data-scope]').value==='people','仅筛选当前选择器');
+  click('help:read');assert(el('.sheet').textContent.includes('WOFF2'),'帮助');action('back');
+  click('view:look');
+  for(const [i,n] of [[3,12],[4,10],[2,18]]) {
+    click('pref:size:'+i);
+    assert(getComputedStyle(el('dialog')).fontSize===n+'px' && JSON.parse(raw).textSize===16,'独立界面字号');
+  }
+  for(let i=0;i<3;i++) {
+    click('pref:theme:'+i);click('view:chat');click('pref:shape:'+i);
+    assert(el('main').scrollWidth===el('main').clientWidth,'聊天设置无横溢');
+    click('view:look');
+  }
+  click('view:chat');click('pref:dock:2');
+  const before=writes;
+  const width=el('[data-chat=width]');
+  const t=performance.now();
+  for(let i=0;i<100;i++) input(width,210+i);
+  const sliderMs=performance.now()-t;
+  assert(writes===before && width===el('[data-chat=width]'),'聊天设置预览不重挂、不写入');
+  input(width,309,'change');
+  assert(writes===before+1 && JSON.parse(raw).width===309,'松手保存');
+  click('swap');click('close');await wait(60);
+  assert(ball().getBoundingClientRect().left<0,'半隐藏');
+  ball().click();action('chat');click('swap');
+  click('pref:ball:1'); click('try:guard');await wait(60);
+  assert(!opened() && ball().hidden && el('.mn-area').dataset.place==='top','球关闭回落顶部');
+  assert(el('.mn-area .mn-bubble').textContent.includes('前情缺失'),'严重阻塞可见');
+  el('.mn-area .mn-bubble').click();
+  assert(el('.sheet-title').textContent.includes('模拟拦截'),'标记到详情');
+  action('done');assert(!opened() && el('.mn-area').hidden,'处理后清理');
+  menu();click('pref:ball:0');click('pref:dock:1');click('pref:place:2');
+  input(el('[data-chat=duration]'),1);input(el('[data-chat=duration]'),1,'change');
+  click('try:run');await wait(1100);
+  assert(el('.mn-area .mn-bubble').textContent.includes('40%'),'缩成进度');
+  el('.mn-area .mn-bubble').click();action('stop');
+  menu();click('try:normal');await wait(1100);
+  assert(el('.mn-area .mn-bubble').hidden,'普通提示消失');
+  assert(!raw.includes('合成正文') && document.querySelector('#send_textarea').value==='模拟宿主草稿' && reads===1,'偏好与聊天隔离');
+  host().dispatchEvent(new Event('mnemosyne-next-dispose'));
+  assert(!host() && !handlers.count(),'卸载');
+  const module=name=>import('../release/dist/'+name+'.js?ver='+manifest.version);
+  const [{createPreview},{chatSurface},{preferences}]=await Promise.all(['app','chat','state'].map(module));
+  const shell=document.createElement('div');
+  document.body.append(shell);
+  const isolated=shell.attachShadow({mode:'open'});
+  const style=document.createElement('link');
+  style.rel='stylesheet';style.href='../release/dist/style.css?ver='+manifest.version;
+  isolated.append(style);await until(()=>style.sheet,'独立样式');
+  const pref=preferences(()=>({getItem:()=>null,setItem(){}}));
+  const surface=chatSurface(isolated,pref,()=>{});
+  const app=createPreview(isolated,null,pref,surface);
+  app.open();
+  const hit=selector=>isolated.querySelector(selector).click();
+  hit('[data-do=lin]');hit('[data-do="edit:lin"]');
+  input(isolated.querySelector('.editor textarea'),'未保存编辑');
+  assert(app.updateGuard().includes('草稿'),'更新检查当前草稿');
+  const longText='海图与灯号🌊。\n'.repeat(4000);
+  const editor=isolated.querySelector('.editor textarea');
+  const paste=performance.now();
+  input(editor,longText);
+  const pasteMs=performance.now()-paste;
+  assert(editor.textLength<=3600 && !isolated.querySelector('.draft-pages').hidden,'超长粘贴局部排版');
+  const last=editor.value;
+  input(editor,last+'末尾'); editor.setSelectionRange(10,12);
+  hit('[data-layer=close]');
+  const resume=performance.now();app.open();
+  const resumeMs=performance.now()-resume;
+  const area2=isolated.querySelector('.editor textarea');
+  assert(area2.value===last+'末尾' && area2.selectionStart===10 && area2.selectionEnd===12,'分段选区恢复');
+  hit('[data-layer=prev]');
+  const prior=area2.value;
+  input(area2,prior+'前段');
+  hit('[data-layer=whole]');
+  assert(area2.value===longText.slice(0,-last.length)+'前段'+last+'末尾','跨段编辑全文保真');
+  hit('[data-layer=whole]');
+  assert(area2.textLength<=3600,'切回分段');
+  hit('[data-layer=keep]');
+  assert(app.updateGuard().includes('草稿'),'切回原页不能绕过草稿保护');
+  hit('[data-do="edit:lin"]');hit('[data-layer=back]');hit('[data-layer=drop]');
+  assert(!app.updateGuard(),'显式丢弃后才可刷新');
+  app.dispose();surface.dispose();shell.remove();
+  return {checks,reads,writes,dragMs,sliderMs,pasteMs,resumeMs};
+}
+test().then(r=>{document.querySelector('pre').textContent='PASS '+JSON.stringify(r);console.log('PASS '+JSON.stringify(r));})
+.catch(e=>{document.querySelector('pre').textContent='FAIL '+e.message;console.error('FAIL '+e.stack);});
+</script></html>

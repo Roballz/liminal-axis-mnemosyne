@@ -1,5 +1,5 @@
 // Independent of the historical package, its bundler and its dist/ directory.
-import { readFile, mkdir, writeFile, rm } from 'node:fs/promises';
+import { readFile, mkdir, writeFile, rm, copyFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { strict as assert } from 'node:assert';
 import { createHash } from 'node:crypto';
@@ -39,8 +39,16 @@ await mkdir(new URL('dist/', out), { recursive: true });
 await emit('manifest.json', JSON.stringify(manifest, null, 2) + '\n');
 await emit('dist/icons.js', '/* ' + license + ' */\nexport const icons = ' + JSON.stringify(paths, null, 2) + ';\n');
 await emit('dist/style.css', await read('src/style.css') + '\n' + art.map(m => m[0]).join('\n') + '\n');
-for (const name of ['index.js', 'app.js', 'state.js', 'samples.js', 'gestures.js', 'tt-back.js', 'reading.js', 'updates.js']) {
-  await emit('dist/' + name, (await read('src/' + name)).replaceAll('__VERSION__', version));
+await mkdir(new URL('dist/fonts/',out));
+for (const family of ['LXGWWenKai','SourceHanSansCN','SourceHanSerifCN','ZhuqueFangsong']) {
+  for (const ext of ['-Regular.woff2','-LICENSE.txt']) {
+    const file = 'fonts/' + family + ext;
+    await copyFile(new URL(file,root), new URL('dist/'+file,out));
+  }
+}
+const css = JSON.stringify(await read('src/chat.css'));
+for (const name of ['chat.js','chat-settings.js','draft.js','layers.js','media.js','index.js', 'app.js', 'state.js', 'samples.js', 'gestures.js', 'tt-back.js', 'reading.js', 'updates.js']) {
+  await emit('dist/' + name, (await read('src/' + name)).replaceAll('__VERSION__', version).replace('__CHAT_CSS__', () => css));
 }
 await emit('README.md', (await read('install.md')).replaceAll('__VERSION__', version));
 console.log('Mnemosyne Next', version, fileURLToPath(out));

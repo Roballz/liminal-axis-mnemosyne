@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="zh-Hans"><meta charset="utf-8"><title>Next · 本机字体与图片</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,">
+<div id="extensionsMenu"></div><pre></pre>
+<script type="module">
+async function test(){
+  let checks=0,raw=null;
+  const assert=(ok,why)=>{if(!ok)throw Error(why);checks++;};
+  const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+  const until=async (fn,why)=>{for(let i=0;i<250&&!fn();i++)await wait(30);assert(fn(),why);};
+  const host=()=>document.querySelector('#mnemosyne-next-host');
+  const el=sel=>host().shadowRoot.querySelector(sel);
+  const click=k=>el('[data-do="'+k+'"]').click();
+  const action=k=>el('[data-layer="'+k+'"]').click();
+  Object.defineProperty(window,'localStorage',{value:{getItem(){return raw;},setItem(k,v){raw=v;}}});
+  const manifest=await (await fetch('../release/manifest.json')).json();
+  const entry='../release/'+manifest.js;
+  const faces=()=>[...document.fonts].filter(f=>f.family.includes('MnemNext-'));
+  const loaded=id=>faces().length===1 && faces()[0].family.includes(id) && faces()[0].status==='loaded';
+  const requests=()=>performance.getEntriesByType('resource').filter(r=>r.name.includes('.woff2')).length;
+  const start=async flag=>{
+    await import(entry+flag);
+    document.querySelector('#mnemosyne-next-menu-item').click();
+    await until(()=>el('dialog[open]'),'打开');
+  };
+  const upload=(kind,file)=>{
+    const chooser=el('[data-file='+kind+']');
+    const dt=new DataTransfer();
+    dt.items.add(file);chooser.files=dt.files;
+    chooser.dispatchEvent(new Event('change',{bubbles:true}));
+  };
+  await start('');
+  click('settings');
+  assert(requests()===0,'默认不取字库');
+  for (const [i,id] of ['wenkai','song','hei','zhuque'].entries()) {
+    click('pref:font:'+(4+i));
+    await until(()=>loaded(id),'加载 '+id);
+    assert(getComputedStyle(el('.reading-demo p')).fontFamily.includes(id),'应用到样文');
+    click('pref:font:'+(4+i));
+    click('tab:2');click('lin');click('tab:0');await wait(30);
+    assert(loaded(id) && requests()===i+1,'同字库不重载');
+    click('tab:2');click('tab:2');click('tab:0');
+  }
+  upload('font',new File(['bad'],'bad.txt'));
+  await until(()=>el('[data-font-note]').textContent.includes('TTF'),'拒绝错误后缀');
+  upload('font',new File(['broken font'],'bad.ttf'));
+  await until(()=>el('[data-font-note]').textContent.includes('失败'),'拒绝无效字体');
+  assert(loaded('zhuque'),'坏文件不替换当前字体');
+  const blob=await (await fetch('../release/dist/fonts/ZhuqueFangsong-Regular.woff2')).blob();
+  upload('font',new File([blob],'<u>小样</u>.woff2'));
+  await until(()=>JSON.parse(raw)?.font==='upload','导入本机字体');
+  const id=JSON.parse(raw).fontId;
+  assert(loaded(id) && !raw.includes('小样') && !raw.includes('base64'),'只存标识');
+  click('view:chat');
+  const c=document.createElement('canvas');
+  c.width=c.height=32;
+  const png=await new Promise(resolve=>c.toBlob(resolve));
+  upload('photo',new File([png],'sample.png',{type:'image/png'}));
+  await until(()=>el('.mn-demo img') && JSON.parse(raw).symbol==='photo','预览图片');
+  click('close');
+  await start('&again=1');
+  assert(!faces().length,'卸载移除字库，首页不读字库');
+  click('settings');
+  await until(()=>loaded(id),'重挂恢复本机字体');
+  click('pick:fonts');
+  await until(()=>el('.pick-list button'),'列出本机字体');
+  assert(!el('.pick-list u') && el('.pick-list').textContent.includes('小样'),'文件名只作文本');
+  action('remove:0');action('yes');
+  await until(()=>!el('.sheet') && JSON.parse(raw).font==='system','删除活动字体回退系统');
+  click('view:chat');
+  await until(()=>el('.mn-demo img'),'图片重开恢复');
+  click('erasePhoto');
+  await until(()=>!el('.mn-demo img'),'移除图片');
+  host().dispatchEvent(new Event('mnemosyne-next-dispose'));
+  assert(!faces().length,'字体资源释放');
+  return checks;
+}
+test().then(n=>{document.querySelector('pre').textContent='PASS fonts '+n;console.log('PASS fonts '+n);})
+.catch(e=>{document.querySelector('pre').textContent='FAIL '+e.message;console.error('FAIL '+e.stack);});
+</script></html>
